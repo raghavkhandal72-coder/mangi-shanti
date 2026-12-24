@@ -28,7 +28,7 @@ fn run_example(rel: &str) {
 }
 
 #[test]
-fn verifies_and_runs_all_nine_flagship_examples() {
+fn verifies_and_runs_all_twelve_flagship_examples() {
     for rel in [
         "examples/01_varint_wire.ms",
         "examples/02_integrity_crypto.ms",
@@ -39,6 +39,9 @@ fn verifies_and_runs_all_nine_flagship_examples() {
         "examples/07_mcp_policy_guard.ms",
         "examples/08_asn1_der.ms",
         "examples/09_http2_hpack.ms",
+        "examples/10_utf8_dfa.ms",
+        "examples/11_merkle_audit.ms",
+        "examples/12_elf_phdr_bounds.ms",
     ] {
         run_example(rel);
     }
@@ -50,9 +53,13 @@ fn rejects_unsafe_cve_bug_classes_statically() {
         ("underflow", "pub fn bad(a: u64, b: u64) -> u64 uses [] { a - b }"),
         ("oob_read", "pub fn bad(s: bytes) -> u8 uses [] requires { len(s) >= 4 } { s[4] }"),
         ("bad_shift", "pub fn bad(x: u64, s: u64) -> u64 uses [] requires { s <= 64 } { x << s }"),
+        ("div_by_zero", "pub fn bad(a: u64, d: u64) -> u64 uses [] { a / d }"),
+        ("mul_overflow", "pub fn bad(a: u64, b: u64) -> u64 uses [] { a * b }"),
         ("missing_decreases", "@total pub fn bad(n: u64) -> u64 uses [] { let mut i: u64 = n; while i > 0 invariant { true } { i -= 1; } i }"),
         ("linear_leak", "linear record T { v: u64, invariant { v <= 5 } } pub fn bad() -> u64 uses [] { let t = T { v: 1 }; 0 }"),
+        ("branch_mismatch", "linear record T { v: u64, invariant { v <= 5 } } pub fn drop_t(t: T) -> u64 uses [] { let T { v } = t; v } pub fn bad(f: bool) -> u64 uses [] { let t = T { v: 1 }; if f { return drop_t(t); } 0 }"),
         ("cap_smuggle", "pub fn bad() -> u64 uses [] { audit_event(1, 2); 0 }"),
+        ("bogus_invariant", "@total pub fn bad(n: u64) -> u64 uses [] requires { n <= 100 } { let mut i: u64 = 0; while i < n invariant { i <= 3 } decreases { n - i } { i += 1; } i }"),
     ];
     for (name, src) in cases {
         let ast = parse_program(src).expect("valid syntax for negative case");

@@ -69,7 +69,8 @@ mod tests {
         let src = r#"
             linear record CapToken { id: u64, invariant { id >= 1 } }
             fn audit_and_close(t: CapToken) uses [audit] {
-                audit_event(1, t.id);
+                let CapToken { id } = t;
+                audit_event(1, id);
             }
             fn main() uses [audit] {
                 let t = CapToken { id: 7 };

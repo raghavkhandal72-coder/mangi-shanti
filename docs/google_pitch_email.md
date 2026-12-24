@@ -1,38 +1,38 @@
 # Outreach Email Draft for Google Engineering Teams
 
-**Suggested Subject:** Formally Verified Systems & AI-Sandbox Language (`Mangi Shanti`) Derived from Anthropic's Rattle — Zero-CVE QUIC/DER/HPACK Parsers, Linear Quotas & MCP Guards
+**Suggested Subject:** Formally Verified Systems & AI-Sandbox Language (`Mangi Shanti`) Derived from Anthropic's Rattle — Zero-CVE QUIC/DER/HPACK/UTF-8/Merkle/ELF Guards
 
 ---
 
 Hello [Name / Team — e.g. Chrome Security / BoringSSL / Compilers / DeepMind Safety Team],
 
-I am sharing a systems & verification project (`<GitHub Repo URL>`) built from reverse-engineering the compiler and verification architecture of Anthropic's `rattle` (`syntax`, `types`, `borrowck`, `mir`, `proving`, `antt`, and `interpreter`) into a standalone, zero-dependency 7-crate Rust compiler and formal verifier called **Mangi Shanti (`ms`)**.
+I am sharing an open-source systems & formal verification project (`https://github.com/raghavkhandal72-coder/mangi-shanti`) built by reverse-engineering Anthropic's `rattle` (`syntax`, `types`, `borrowck`, `mir`, `proving`, `antt`, and `interpreter`) into a standalone, zero-dependency 7-crate Rust compiler and static verifier called **Mangi Shanti (`ms`)**.
 
 Instead of relying solely on runtime panics or post-hoc fuzzing, `ms` statically discharges arithmetic bounds, bit-shift widths, slice bounds, linear resource conservation, `@total` termination ranking measures (`decreases`), and explicit `uses [...]` capability confinement — while also exporting **SMT-LIB 2.6 (`--smt2`)** verification conditions for independent Z3 cross-checking, **JSON CI attestations (`--json`)**, and **Rattle `.rt` / AnTT `.antt` Bazel targets (`emit-rattle`)**.
 
-### What Is Reproducibly Verified Right Now
+### Reproducibly Verified Benchmark Matrix
 
-With a single command (`google_showcase.bat` / `scripts/verify_rattle_linux.sh` / CI), the repository verifies **9 domain kernels (300 static proof goals, 33 SMT-LIB2 `check-sat` VCs, 10 `@test` suites across 2,047 deterministic VM steps)**, blocks **8/8 CWE failure patterns statically**, and passes **699 adversarial/malformed byte inputs** with zero VM faults:
+With a single command (`google_showcase.bat` / `scripts/verify_rattle_linux.sh` / GitHub Actions CI), the repository verifies **12 domain kernels (416 static proof goals, 38 SMT-LIB2 `check-sat` VCs, 13 `@test` suites across 2,367 deterministic VM steps)**, blocks **10/10 classic CWE failure patterns statically**, and passes **1,019 adversarial & differential property-test vectors** with zero VM faults:
 
-1. **RFC 9000 QUIC Variable-Length Integer (`06_quic_wire.ms`):** 79 static proof goals covering 1/2/4/8-byte prefix decoding (`0x25`, `0x7bbd`, `0x9d7f3e7d`, `0xc2197c5eff14e88c`), bit-shift bounds (`<< 8`..`<< 56`), slice bounds, truncation handling, and the 62-bit RFC bound (`<= 4611686018427387903`).
-2. **X.509 Canonical ASN.1 DER Tag & Length Parser (`08_asn1_der.ms`):** 81 static proof goals rejecting overlong non-canonical DER lengths (`0x81 0x7f`, `0x82 0x00 ...`), BER indefinite length `0x80`, and truncated headers while proving `total_len == header_bytes + value_len <= len(der)`.
-3. **RFC 7541 HTTP/2 HPACK Prefix Integer Decoder (`09_http2_hpack.ms`):** 30 static proof goals verifying Appendix C.1 vectors (`10`, `1337`, `42`) with guaranteed loop termination blocking continuation integer-DoS bombs.
-4. **AI Agent MCP Path-Traversal & Linear Capability Firewall (`07_mcp_policy_guard.ms`):** 21 proof goals pairing a pure (`uses []`, `@total`) relative-path validator (rejecting `..`, leading `/` or `\`, `:`, and control/NUL bytes) with `linear record ToolLease` (`remaining + used == max_calls`).
-5. **LEB128 Protobuf Varint (`01_varint_wire.ms`), RFC 1950 Adler-32 (`02_integrity_crypto.ms`), Capability-Sandboxed Filter (`03_agent_sandbox.ms`), Linear Cloud Quota Ledger (`04_cloud_quota.ms`), & Thermal Barcode Bounds (`05_aidc_tspl.ms`).**
+- **Chrome / Network / Media Wire Safety:** RFC 9000 QUIC varint (`06_quic_wire.ms`, 79 proof goals), RFC 7541 HTTP/2 HPACK integer-bomb blocker (`09_http2_hpack.ms`, 30 proof goals), LEB128 Protobuf varint (`01_varint_wire.ms`), and strict RFC 3629 UTF-8 validator rejecting overlong/surrogate encodings (`10_utf8_dfa.ms`, 24 goals + stdlib differential testing).
+- **PKI / Certificate Transparency / Container Loaders:** Canonical X.509 ASN.1 DER tag & length parser blocking `0x81 0x7f` / `0x82 0x00` / indefinite `0x80` smuggling (`08_asn1_der.ms`, 81 goals), RFC 6962 Certificate Transparency Merkle audit proof verifier (`11_merkle_audit.ms`, 65 goals), ELF64 `PT_LOAD` segment loader guard blocking 64-bit wraps & div-by-zero alignment (`12_elf_phdr_bounds.ms`, 27 goals), and RFC 1950 Adler-32 (`02_integrity_crypto.ms`, 35 goals).
+- **DeepMind / GCP Agent Safety & Linear Quotas:** Capability-confined AI agent output sanitizer (`03_agent_sandbox.ms`), MCP path-traversal & `linear record ToolLease` firewall (`07_mcp_policy_guard.ms`, 21 goals), `linear record QuotaLedger` balance conservation (`04_cloud_quota.ms`, 11 goals), and thermal print-head bounds (`05_aidc_tspl.ms`, 19 goals).
 
-### Static Bug-Rejection & External Solver Evidence
-- **8/8 CWE Patterns Blocked Statically:** `CWE-191` Underflow (`arith_bounds`), `CWE-125` OOB Read (`in_bounds`), `CWE-758` Bad Shift (`shift_width`), `CWE-835` Missing `@total` `decreases`, `CWE-401` Linear Leak, `CWE-415` Branch Move Asymmetry, `CWE-284` Side-Effect Smuggling (`uses []` -> `audit_event`), and broken quota loop invariants.
-- **Toolchain & CI Discipline:** Zero external Cargo dependencies; `cargo clippy --workspace --all-targets -- -D warnings` passes cleanly; GitHub Actions (`.github/workflows/ci.yml`) runs native Rust tests, Z3 SMT-LIB2 checks, and the full Python benchmark suite on Ubuntu Linux.
+### Static Bug Rejection, TCB & Toolchain Discipline
+- **10/10 CWE Patterns Blocked Statically:** `CWE-191` Underflow, `CWE-190` Multiplication Wrap, `CWE-125` OOB Read, `CWE-369` Div/Mod-by-Zero, `CWE-758` Bad Shift, `CWE-835` Missing `@total` `decreases`, `CWE-401` Linear Leak, `CWE-415` Branch Move Asymmetry, `CWE-284` Side-Effect Smuggling, and broken loop conservation invariants.
+- **Honest Scope & TCB (`docs/threat_model.md`):** Zero third-party Cargo dependencies; `cargo clippy --workspace --all-targets -- -D warnings` passes with zero warnings; GitHub Actions (`.github/workflows/ci.yml`) runs native `cargo test --workspace`, Z3 cross-checks on emitted `--smt2` VCs, and `python3 bin/google_benchmark.py`.
 
 ### Quick Evaluation Commands
 ```bash
+git clone https://github.com/raghavkhandal72-coder/mangi-shanti.git
+cd mangi-shanti
 cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace                 # on Linux/macOS/MSVC
-python3 bin/google_benchmark.py        # 9 flagships + 8 CVEs + 699 adversarial VM cases
+cargo test --workspace
+python3 bin/google_benchmark.py
 ```
 
-Architecture details and honest scope notes (e.g., where the fast Interval+DBM+Affine verifier complements Rattle/AnTT's full proof backend) are documented in `docs/google_showcase.md`. I would welcome architectural feedback or an engineering conversation with your teams.
+Detailed benchmarks and architectural tradeoffs against Google Wuffs, Rust+Kani, and Rattle/AnTT are in `docs/google_showcase.md` and `docs/threat_model.md`. I would welcome architectural feedback or an engineering conversation with your teams.
 
 Best regards,  
 Raghav Khandal  

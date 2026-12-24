@@ -71,6 +71,6 @@ pub fn gs1_mod10_digest(digits: bytes) -> u8
     assert!(adler32(b"") == 1);
 
     // India GS1-13 prefix 890123456789 -> check digit 0
-    let gs1_in = [8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    let gs1_in: [u8; 12] = [8, 9, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
     assert!(gs1_mod10_digest(&gs1_in) == 0);
 }

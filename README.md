@@ -1,5 +1,7 @@
 # Mangi Shanti (`ms`) — Formally Verified Systems & Security Language
 
+[![Mangi Shanti CI](https://github.com/raghavkhandal72-coder/mangi-shanti/actions/workflows/ci.yml/badge.svg)](https://github.com/raghavkhandal72-coder/mangi-shanti/actions/workflows/ci.yml)
+
 **Location:** `E:\mangi_shanti`  
 **Origin:** Built by full compiler reverse-engineering of Anthropic's Rattle (`E:\rattle\rattle\compiler`), combining Rattle's linear ownership, capability effect confinement, loop invariants, and termination measures into a standalone language with a 7-crate Rust toolchain and a live Windows/cross-platform execution runner.
 
@@ -26,16 +28,20 @@
 7. [**`examples/07_mcp_policy_guard.ms`**](examples/07_mcp_policy_guard.ms) — *DeepMind / Antigravity MCP Policy & Lease Firewall*: Pure (`uses []`) relative-path traversal blocker paired with `linear record ToolLease` enforcing `remaining + used == max_calls`.
 8. [**`examples/08_asn1_der.ms`**](examples/08_asn1_der.ms) — *BoringSSL X.509 Canonical ASN.1 DER Parser*: Rejects overlong DER lengths (`0x81 0x7f`, `0x82 0x00 ...`), BER indefinite `0x80`, and truncation; proves `total_len == header_bytes + value_len <= len(der)`.
 9. [**`examples/09_http2_hpack.ms`**](examples/09_http2_hpack.ms) — *Chrome / Envoy RFC 7541 HPACK Prefix Integer*: Verified Appendix C.1 vectors (`10`, `1337`, `42`) with guaranteed termination capping continuation integer-DoS bombs.
+10. [**`examples/10_utf8_dfa.ms`**](examples/10_utf8_dfa.ms) — *Chrome / V8 RFC 3629 Strict UTF-8 Validator*: Statically bounded `1..=4` byte progress blocking overlong encodings, UTF-16 surrogates (`U+D800..U+DFFF`), and truncated sequences.
+11. [**`examples/11_merkle_audit.ms`**](examples/11_merkle_audit.ms) — *Google CT / Trillian RFC 6962 Merkle Audit Verifier*: Bounded 30-level CT inclusion proof index & 64-bit hash folding (`pos == used * 8 <= len(proof_bytes)`).
+12. [**`examples/12_elf_phdr_bounds.ms`**](examples/12_elf_phdr_bounds.ms) — *Android / gVisor ELF64 `PT_LOAD` Sandbox Loader Guard*: Statically blocks 64-bit segment wrap, `filesz > memsz`, div-by-zero `p_align == 0`, and kernel-space VA wrap.
 
 ## Google Security & Infra Showcase Docs
 
 - Technical Showcase Dossier: [**`docs/google_showcase.md`**](docs/google_showcase.md)
+- Threat Model, TCB & Wuffs/Kani/Rattle Comparison: [**`docs/threat_model.md`**](docs/threat_model.md)
 - Ready-to-Send Google Outreach Draft: [**`docs/google_pitch_email.md`**](docs/google_pitch_email.md)
 - Linux / WSL2 / CI Runners: [**`.github/workflows/ci.yml`**](.github/workflows/ci.yml), [**`scripts/verify_rattle_linux.sh`**](scripts/verify_rattle_linux.sh)
 
 ## Running Right Now
 
-### One-Command Google Benchmark & CVE Gate (9 Flagships + 8 CVEs + 699 Fuzz Cases)
+### One-Command Google Benchmark & CVE Gate (12 Flagships + 10 CVEs + 1,019 Fuzz/Diff Cases)
 
 ```powershell
 E:\mangi_shanti\google_showcase.bat

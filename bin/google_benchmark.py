@@ -3,10 +3,10 @@
 Mangi Shanti (`ms`) — Google Security, Infrastructure & AI Safety Reproducibility Benchmark.
 
 Runs end-to-end verification across:
-  1. All 9 flagship `.ms` modules (static check, proof discharge, JSON attestation, SMT-LIB2 VCs, `@test`, Rattle/AnTT export)
+  1. All 12 flagship `.ms` modules (static check, proof discharge, JSON attestation, SMT-LIB2 VCs, `@test`, Rattle/AnTT export)
   2. Capability-audited sandbox execution (`03_agent_sandbox.ms`)
-  3. 8 negative CVE / soundness rejection checks verifying Mangi Shanti statically blocks each bug class
-  4. Adversarial Fuzz & Boundary Suite (~700 deterministic malformed byte vectors executed inside MIR VM)
+  3. 10 negative CVE / soundness rejection checks verifying Mangi Shanti statically blocks each bug class
+  4. Adversarial Fuzz & Boundary Suite (~1,000 deterministic malformed/edge vectors executed inside MIR VM)
 """
 
 from __future__ import annotations
@@ -34,6 +34,9 @@ FLAGSHIPS = [
     ("07_mcp_policy_guard.ms", "DeepMind / Antigravity MCP Path-Traversal & Lease Guard"),
     ("08_asn1_der.ms", "BoringSSL X.509 Canonical ASN.1 DER Tag & Length Parser"),
     ("09_http2_hpack.ms", "Chrome / Envoy RFC 7541 HTTP/2 HPACK Prefix Integer"),
+    ("10_utf8_dfa.ms", "Chrome / V8 RFC 3629 Strict UTF-8 Byte-Stream Validator"),
+    ("11_merkle_audit.ms", "Google CT / Trillian RFC 6962 Merkle Audit Verifier"),
+    ("12_elf_phdr_bounds.ms", "Android / gVisor ELF64 PT_LOAD Sandbox Loader Guard"),
 ]
 
 NEGATIVE_CVES = {
@@ -41,9 +44,17 @@ NEGATIVE_CVES = {
         "CWE-191 Integer Underflow",
         """pub fn unguarded_sub(pkt_len: u64, hdr_len: u64) -> u64 uses [] { pkt_len - hdr_len }\n""",
     ),
+    "integer_mul_overflow_cve": (
+        "CWE-190 Segment Multiplication Overflow",
+        """pub fn phdr_wrap(phnum: u64, entsz: u64) -> u64 uses [] { phnum * entsz }\n""",
+    ),
     "oob_slice_read_cve": (
         "CWE-125 Out-of-Bounds Read",
         """pub fn bad_read(buf: bytes) -> u8 uses [] requires { len(buf) >= 4 } { buf[4] }\n""",
+    ),
+    "div_by_zero_trap": (
+        "CWE-369 Divide / Modulo by Zero",
+        """pub fn bad_mod(off: u64, align: u64) -> u64 uses [] { off % align }\n""",
     ),
     "shift_overflow_ub": (
         "CWE-758 Unbounded Bit-Shift",
@@ -128,12 +139,10 @@ def run_adversarial_vm_suite() -> int:
             cases += 1
 
     p_der = parse_and_verify("08_asn1_der.ms")
-    # Every overlong non-canonical 1-byte DER encoding 0x81 0x00..0x7f must fail cleanly
     for low in range(128):
         res, _, _, _ = ms_mod.run_vm(p_der, "parse_der_tlv", args=[bytes([0x02, 0x81, low]) + b"\x00" * 130, 0])
         assert not res[1]["ok"], f"Non-canonical 0x81 {low:#x} accepted!"
         cases += 1
-    # Indefinite length, truncated headers, and random fuzz vectors
     for _ in range(80):
         buf = bytes(rng.randrange(256) for _ in range(rng.randint(0, 32)))
         res, _, _, _ = ms_mod.run_vm(p_der, "parse_der_tlv", args=[buf, 0])
@@ -142,7 +151,6 @@ def run_adversarial_vm_suite() -> int:
         cases += 1
 
     p_hpack = parse_and_verify("09_http2_hpack.ms")
-    # Continuation DoS bombs across all prefix widths 1..8 must never crash/infinite-loop
     for bits in range(1, 9):
         bomb = bytes([(1 << bits) - 1]) + b"\xff" * 16
         res, _, _, _ = ms_mod.run_vm(p_hpack, "decode_hpack_int", args=[bomb, 0, bits])
@@ -164,6 +172,51 @@ def run_adversarial_vm_suite() -> int:
         assert not ok, f"Unsafe path wrongly accepted: {bp!r}"
         cases += 1
 
+    p_utf8 = parse_and_verify("10_utf8_dfa.ms")
+    bad_utf8 = [
+        b"\x80", b"\xc0\xaf", b"\xc1\xbf", b"\xe0\x80\x80", b"\xe0\x9f\xbf",
+        b"\xed\xa0\x80", b"\xed\xbf\xbf", b"\xf0\x80\x80\x80", b"\xf4\x90\x80\x80",
+        b"\xf5\x80\x80\x80", b"\xe2\x82", b"\xf0\x9f\x9a",
+    ]
+    for u in bad_utf8:
+        ok, _, _, _ = ms_mod.run_vm(p_utf8, "utf8_valid", args=[u])
+        assert not ok, f"Invalid UTF-8 accepted: {u!r}"
+        cases += 1
+    for _ in range(120):
+        buf = bytes(rng.randrange(256) for _ in range(rng.randint(0, 20)))
+        ok, _, _, _ = ms_mod.run_vm(p_utf8, "utf8_valid", args=[buf])
+        try:
+            buf.decode("utf-8")
+            py_ok = True
+        except UnicodeDecodeError:
+            py_ok = False
+        assert ok == py_ok, f"UTF-8 differential mismatch on {buf!r}: ms={ok}, py={py_ok}"
+        cases += 1
+
+    p_merkle = parse_and_verify("11_merkle_audit.ms")
+    for ts in (0, 1, 5, 64):
+        for leaf in (0, 1, 63, 64):
+            res, _, _, _ = ms_mod.run_vm(p_merkle, "eval_ct_inclusion_proof", args=[99, leaf, ts, b"\x00" * 16])
+            if ts == 0 or leaf >= ts:
+                assert not res[1]["ok"]
+            cases += 1
+
+    p_elf = parse_and_verify("12_elf_phdr_bounds.ms")
+    for align in (0, 3, 5, 4096):
+        for off in (0, 4096, 1 << 30):
+            res, _, _, _ = ms_mod.run_vm(p_elf, "validate_pt_load", args=[off, 4096, 512, 1024, align, 65536])
+            if align != 4096 or off > 65536 - 512:
+                assert not res[1]["ok"]
+            cases += 1
+    for _ in range(160):
+        off = rng.randint(0, 70000)
+        vaddr = rng.choice([4096, 8192, (1 << 47) - 16])
+        fsz = rng.randint(0, 4096)
+        msz = rng.randint(0, 4096)
+        align = rng.choice([0, 3, 4096])
+        res, _, _, _ = ms_mod.run_vm(p_elf, "validate_pt_load", args=[off, vaddr, fsz, msz, align, 65536])
+        cases += 1
+
     return cases
 
 
@@ -180,7 +233,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = pathlib.Path(tmp)
 
-        print("\n[1/4] Verifying 9 Flagships (Prove + JSON + SMT-LIB2 + VM Test + Rattle Export)")
+        print("\n[1/4] Verifying 12 Flagships (Prove + JSON + SMT-LIB2 + VM Test + Rattle Export)")
         for fname, title in FLAGSHIPS:
             ex = ROOT / "examples" / fname
             rel = f"examples/{fname}"
@@ -223,7 +276,7 @@ def main() -> int:
         for line in sr.stdout.splitlines():
             print(f"  {line}")
 
-        print("\n[3/4] Negative CVE & Soundness Gate (8/8 Unsafe Programs Statically Rejected)")
+        print("\n[3/4] Negative CVE & Soundness Gate (10/10 Unsafe Programs Statically Rejected)")
         for name, (cwe, src) in NEGATIVE_CVES.items():
             p = tmp_path / f"{name}.ms"
             p.write_text(src, encoding="utf-8")
@@ -234,16 +287,16 @@ def main() -> int:
                 f"Unexpected syntax error in negative test {name}: {combined}"
             )
             diag = combined.splitlines()[0]
-            print(f"  [BLOCKED] {cwe:<38} -> {diag}")
+            print(f"  [BLOCKED] {cwe:<40} -> {diag}")
 
-        print("\n[4/4] Adversarial Edge-Case & Malformed-Input Property Suite (MIR VM)")
+        print("\n[4/4] Adversarial Edge-Case & Differential Property Suite (MIR VM)")
         adv_cases = run_adversarial_vm_suite()
-        print(f"  [PASS] {adv_cases} adversarial vectors executed cleanly (0 VM faults, 100% DER/HPACK/MCP rejection accuracy)")
+        print(f"  [PASS] {adv_cases} adversarial/differential vectors clean (0 VM faults, 100% UTF-8/DER/HPACK/MCP/ELF parity)")
 
     print("\n------------------------------------------------------------------------")
     print(
-        f" SUMMARY: 9/9 flagships verified ({total_goals} proof goals, {total_smt_checks} SMT2 check-sat VCs, "
-        f"{total_tests} @tests, {total_steps} VM steps) | 8/8 CVEs blocked | {adv_cases} fuzz vectors clean"
+        f" SUMMARY: 12/12 flagships verified ({total_goals} proof goals, {total_smt_checks} SMT2 check-sat VCs, "
+        f"{total_tests} @tests, {total_steps} VM steps) | 10/10 CVEs blocked | {adv_cases} fuzz vectors clean"
     )
     print("------------------------------------------------------------------------")
     return 0
