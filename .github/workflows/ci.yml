@@ -1,0 +1,51 @@
+name: Mangi Shanti CI (Rust Toolchain + Formal Verification Benchmark)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  verify:
+    name: Build, Prove, SMT2 Check & Test on Linux
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain + Clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install Z3 SMT solver for external VC verification
+        run: sudo apt-get update && sudo apt-get install -y z3
+
+      - name: Cache Cargo registry & build targets
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check & lint full Rust compiler workspace (`-D warnings`)
+        run: |
+          cargo check --workspace --all-targets
+          cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust unit & end-to-end integration tests
+        run: cargo test --workspace
+
+      - name: Run compiled `ms-cli` across all 9 flagship modules & cross-check `04_cloud_quota` VCs in Z3
+        run: |
+          for f in examples/*.ms; do
+            echo "=== Native Rust `ms-cli` check/prove/test: $f ==="
+            cargo run --release -p ms-cli -- check "$f"
+            cargo run --release -p ms-cli -- prove "$f"
+            cargo run --release -p ms-cli -- test "$f"
+          done
+          cargo run --release -p ms-cli -- prove examples/06_quic_wire.ms --json
+          cargo run --release -p ms-cli -- prove examples/04_cloud_quota.ms --smt2 > /tmp/quota.smt2
+          z3 /tmp/quota.smt2
+          cargo run --release -p ms-cli -- emit-rattle examples/08_asn1_der.ms --out /tmp/der_rattle --name asn1_der
+
+      - name: Run Google Security & Infrastructure Scorecard (9 flagships + SMT2 + 8 CVEs + fuzz suite)
+        run: python3 bin/google_benchmark.py

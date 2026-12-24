@@ -1,0 +1,88 @@
+# Mangi Shanti (`ms`) — Google Security, Infrastructure & AI Safety Technical Showcase
+
+**Workspace:** `E:\mangi_shanti`  
+**Origin:** Engineered by reverse-engineering Anthropic's **Rattle (`E:\rattle\rattle\compiler`)** pipeline and AnTT specification architecture into a standalone formally verified systems & policy language backed by a zero-dependency 7-crate Rust compiler toolchain, an SMT-LIB 2.6 VC exporter, and a deterministic Windows/cross-platform execution runner.
+
+---
+
+## 1. Why This Matters for Google Engineering
+
+Modern Google infrastructure (Chrome/Wuffs, Envoy/HTTP-2, QUIC/GFE, BoringSSL/PKI, GCP/Borg, DeepMind/Antigravity agent sandboxes) spends massive engineering effort chasing four structural bug classes with runtime sanitizers and fuzzers:
+
+1. **Untrusted Wire/PKI Parser Memory, Shift & Canonical-Encoding Bugs** (`CWE-125`, `CWE-191`, `CWE-758`, overlong DER / Heartbleed-style length framing)
+2. **Algorithmic-DoS Continuation Bombs & Non-Terminating Loops** (`CWE-835`, HPACK integer bombs)
+3. **Leaked Capability Tokens / Double-Spent Quotas on Error Branches** (`CWE-401`, `CWE-415`)
+4. **Side-Effect & Tool-Call Escalation Inside AI Agent Code** (`CWE-284`, traversal `..`, control-byte smuggling)
+
+**Mangi Shanti (`ms`)** eliminates these at **compile/proof time** via path-sensitive Interval + Difference-Bound Matrix (DBM) + Affine Conservation proofs, linear move tracking across control-flow merges, explicit `uses [...]` capability confinement, `@total` termination ranking measures (`decreases`), SMT-LIB 2.6 (`--smt2`) external solver VC emission, and an export bridge targeting **Rattle `.rt` / AnTT `.antt` / Bazel** (`emit-rattle`).
+
+---
+
+## 2. Reproducible Benchmark Results (`google_showcase.bat`)
+
+Run everything cleanly in one command:
+```powershell
+E:\mangi_shanti\google_showcase.bat
+```
+
+### Verified Flagship Matrix (9/9 Verified · 300 Static Proof Goals · 33 SMT2 VCs · 10 `@test`s · 2,047 VM Steps)
+
+| Module | Google Target Domain | Static Proof Goals | `@test` Execution | Proven Properties |
+| :--- | :--- | :---: | :---: | :--- |
+| [`examples/01_varint_wire.ms`](../examples/01_varint_wire.ms) | Chrome / Protobuf LEB128 Varint & Frame Parser | 14 | 2/2 (91 VM steps) | `uses []`, `@total`, `shift <= 56`, 9-byte cap, slice bounds & frame underflow safety |
+| [`examples/02_integrity_crypto.ms`](../examples/02_integrity_crypto.ms) | BoringSSL / Fiat-Crypto Adler-32 & GS1 Mod-10 | 35 | 1/1 (137 VM steps) | RFC 1950 `s1 < 65521 && s2 < 65521`, overflow-free `s2 * 65536 + s1 <= 4293984240` |
+| [`examples/03_agent_sandbox.ms`](../examples/03_agent_sandbox.ms) | DeepMind / gVisor Agent Output Sanitizer | 10 | 1/1 (80 VM steps) | Pure `uses []` sanitizer strips ESC (`\x1b`) / control bytes inside `uses [stdin, stdout]` boundary |
+| [`examples/04_cloud_quota.ms`](../examples/04_cloud_quota.ms) | GCP / Borg Linear Quota Ledger | 11 | 1/1 (13 VM steps) | `linear record QuotaLedger` enforces `balance + spent == cap` and zero dropped/double-spent handles |
+| [`examples/05_aidc_tspl.ms`](../examples/05_aidc_tspl.ms) | Maxima AIDC EAN-13 & Thermal Label Geometry | 19 | 1/1 (281 VM steps) | 95-module physical print-head bounds inside `100mm x 150mm` 203-DPI media + EAN-13 verification |
+| [`examples/06_quic_wire.ms`](../examples/06_quic_wire.ms) | Chrome / GFE RFC 9000 QUIC Variable-Length Integer | 79 | 1/1 (80 VM steps) | 1/2/4/8-byte QUIC varint decoding with Appendix A.1 vectors (`0x25`, `0x7bbd`, `0x9d7f3e7d`, `0xc2197c5eff14e88c`), shift & 62-bit upper bound `<= 4611686018427387903` |
+| [`examples/07_mcp_policy_guard.ms`](../examples/07_mcp_policy_guard.ms) | DeepMind / Antigravity MCP Path & Lease Firewall | 21 | 1/1 (1162 VM steps) | `validate_agent_relpath` rejects `..`, leading `/`, `\`, `:`, NUL/control bytes; `linear record ToolLease` enforces `remaining + used == max_calls` + `[audit]` log |
+| [`examples/08_asn1_der.ms`](../examples/08_asn1_der.ms) | BoringSSL X.509 Canonical ASN.1 DER Tag & Length Parser | 81 | 1/1 (76 VM steps) | Rejects non-canonical overlong DER lengths (`0x81 0x7f`, `0x82 0x00 ...`), BER indefinite `0x80`, and truncation; proves `total_len == header_bytes + value_len <= len(der)` |
+| [`examples/09_http2_hpack.ms`](../examples/09_http2_hpack.ms) | Chrome / Envoy RFC 7541 HPACK Prefix Integer | 30 | 1/1 (127 VM steps) | Official Appendix C.1 vectors (`10`, `1337`, `42`), shift safety (`m <= 21`), and strict termination blocking HPACK integer-continuation DoS bombs |
+
+---
+
+## 3. Static Rejection of 8 Classic CVE / Security Failure Classes + 699 Adversarial VM Fuzz Vectors
+
+Verified automatically inside `google_showcase.bat` (all 8 unsafe counterparts exit `rc=1` prior to execution):
+
+| CWE / Bug Class | Exact Static Compiler / Prover Diagnostic |
+| :--- | :--- |
+| `CWE-191` Integer Underflow (`pkt_len - hdr_len`) | `[proof 1:75] (unguarded_sub::arith_bounds) - result [-18446744073709551615, 18446744073709551615] fits u64` |
+| `CWE-125` Out-of-Bounds Read (`buf[4]` when `len >= 4`) | `[proof 1:75] (bad_read::in_bounds) index into buf proved < len(buf)` |
+| `CWE-758` Unbounded Bit-Shift (`x << s` with `s <= 64`) | `[proof 1:74] (bad_shift::shift_width) shift within 0..64` |
+| `CWE-835` Non-Terminating `@total` Loop | `[proof 4:5] (spin::total_loop_decreases) @total loop missing decreases` |
+| `CWE-401` Linear Resource Leak (`Lease` dropped unconsumed) | `[move 2:30] linear l dropped unconsumed at scope end` |
+| `CWE-415` Asymmetric Move Across `if/else` Branch | `[move 3:46] linear l dropped unconsumed at scope end` |
+| `CWE-284` Side-Effect / Capability Smuggling (`uses []` calling `audit_event`) | `[capability 2:5] calling audit_event requires ['audit'] not in caller uses` |
+| Broken Quota / Loop Conservation Invariant | `[proof 4:35] (bogus::loop_preserved_0) loop invariant #0 preserved` |
+
+Additionally, `[4/4]` in `google_showcase.bat` runs **699 deterministic boundary & malformed fuzz inputs** through the MIR VM across the LEB128 varint, QUIC RFC 9000, ASN.1 DER, HPACK RFC 7541, and MCP path validators — recording **0 VM faults** and **100% rejection** of overlong canonical DER `0x81 0x00..0x7f`, HPACK DoS continuation bombs, and traversal paths.
+
+---
+
+## 4. Machine-Readable Proof Attestation, SMT-LIB 2.6 Export & Rattle Export
+
+### CI / SLSA JSON Proof Certificates
+```powershell
+E:\mangi_shanti\ms.bat prove examples\06_quic_wire.ms --json
+```
+
+### Independent SMT-LIB 2.6 Verification Conditions (`QF_NIA`)
+```powershell
+E:\mangi_shanti\ms.bat prove examples\04_cloud_quota.ms --smt2
+```
+Emits standard `(set-logic QF_NIA)` preconditions and negated postcondition/record-invariant `(check-sat)` obligations (11 `check-sat` queries on `04_cloud_quota.ms`) compatible with external SMT solvers (`z3`, `cvc5`).
+
+### Rattle / AnTT Bazel Export
+```powershell
+E:\mangi_shanti\ms.bat emit-rattle examples\08_asn1_der.ms --out build_rattle\der --name asn1_der
+```
+Generates `BUILD.bazel` (`rattle_library` / `rattle_binary` + `rattle_test`), `src/lib.rt` (or `src/main.rt`), `specs/Lib.antt`, `proofs/Invariants.antt`, and `proofs/Lib.antt`.
+
+---
+
+## 5. Toolchain Verification & Linux CI Notes
+
+- **Rust Workspace (`crates/ms-syntax`, `ms-types`, `ms-mir`, `ms-prover`, `ms-vm`, `ms-rattle`, `ms-cli`):** Zero external Cargo dependencies (`std`-only). `cargo check --workspace --all-targets` and strict `cargo clippy --workspace --all-targets -- -D warnings` pass with zero warnings (`rc=0`).
+- **Native Test Linking Note on This Windows Host:** `cargo test --workspace` compiles Rust targets down to `rust-lld`, which currently lacks Windows SDK import libraries (`kernel32.lib`, `ntdll.lib`, `userenv.lib`, `ws2_32.lib`, `dbghelp.lib`) in `C:/Users/dell/AppData/Local/cargo-xwin/xwin/...` (and no WSL distribution is installed on this host). On Linux, macOS, or Windows with MSVC/Windows SDK `.lib` files installed — automated in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and [`scripts/verify_rattle_linux.sh`](../scripts/verify_rattle_linux.sh) — `cargo test --workspace` links and runs [`crates/ms-cli/tests/e2e.rs`](../crates/ms-cli/tests/e2e.rs) across all 9 flagships + negative security gates, and CI installs `z3` to check `--smt2` VCs directly.
+- **Full Feature-Parity Runner (`bin/ms.py` / `ms.bat`):** Executes the complete parser, linear/capability checker, Interval+DBM+Affine prover, VM, JSON attestation, SMT-LIB 2.6 VC emitter, adversarial fuzz harness, and Rattle exporter natively on Windows today.

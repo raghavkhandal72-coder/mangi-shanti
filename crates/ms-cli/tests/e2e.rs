@@ -1,0 +1,85 @@
+use ms_mir::lower_program;
+use ms_prover::verify_program;
+use ms_rattle::emit_rattle_crate;
+use ms_syntax::parse_program;
+use ms_types::check_program;
+use ms_vm::{run_all_tests, run_function, VmConfig};
+use std::path::Path;
+
+fn run_example(rel: &str) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(rel);
+    let src = std::fs::read_to_string(&path).expect("read example");
+    let ast = parse_program(&src).expect("parse example");
+    let checked = check_program(&ast).expect("type & linearity check");
+    let mir = lower_program(&checked);
+    let report = verify_program(&mir).expect("formal static verification");
+    assert!(report.passed_count() > 0, "expected discharged goals in {rel}");
+    for (tname, res) in run_all_tests(&mir) {
+        assert!(res.is_ok(), "test `{tname}` in {rel} failed: {:?}", res.err());
+    }
+    let crate_name = Path::new(rel)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap();
+    let bundle = emit_rattle_crate(&checked, crate_name);
+    assert!(bundle.files.contains_key("BUILD.bazel"));
+}
+
+#[test]
+fn verifies_and_runs_all_nine_flagship_examples() {
+    for rel in [
+        "examples/01_varint_wire.ms",
+        "examples/02_integrity_crypto.ms",
+        "examples/03_agent_sandbox.ms",
+        "examples/04_cloud_quota.ms",
+        "examples/05_aidc_tspl.ms",
+        "examples/06_quic_wire.ms",
+        "examples/07_mcp_policy_guard.ms",
+        "examples/08_asn1_der.ms",
+        "examples/09_http2_hpack.ms",
+    ] {
+        run_example(rel);
+    }
+}
+
+#[test]
+fn rejects_unsafe_cve_bug_classes_statically() {
+    let cases = [
+        ("underflow", "pub fn bad(a: u64, b: u64) -> u64 uses [] { a - b }"),
+        ("oob_read", "pub fn bad(s: bytes) -> u8 uses [] requires { len(s) >= 4 } { s[4] }"),
+        ("bad_shift", "pub fn bad(x: u64, s: u64) -> u64 uses [] requires { s <= 64 } { x << s }"),
+        ("missing_decreases", "@total pub fn bad(n: u64) -> u64 uses [] { let mut i: u64 = n; while i > 0 invariant { true } { i -= 1; } i }"),
+        ("linear_leak", "linear record T { v: u64, invariant { v <= 5 } } pub fn bad() -> u64 uses [] { let t = T { v: 1 }; 0 }"),
+        ("cap_smuggle", "pub fn bad() -> u64 uses [] { audit_event(1, 2); 0 }"),
+    ];
+    for (name, src) in cases {
+        let ast = parse_program(src).expect("valid syntax for negative case");
+        let res = check_program(&ast).and_then(|c| {
+            let mir = lower_program(&c);
+            verify_program(&mir).map_err(|_| Vec::new())
+        });
+        assert!(res.is_err(), "negative security test `{name}` must fail statically");
+    }
+}
+
+#[test]
+fn runs_sandbox_main_with_capability_audited_stdin_stdout() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples/03_agent_sandbox.ms");
+    let src = std::fs::read_to_string(path).unwrap();
+    let mir = lower_program(&check_program(&parse_program(&src).unwrap()).unwrap());
+    let out = run_function(
+        &mir,
+        "main",
+        vec![],
+        VmConfig {
+            stdin: b"Hello\x1b[31m World\n".to_vec(),
+            ..VmConfig::default()
+        },
+    )
+    .expect("sandbox main should execute cleanly");
+    assert_eq!(out.stdout, b"Hello[31m World\n");
+    assert_eq!(out.audit_log.len(), 2);
+}

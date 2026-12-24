@@ -1,0 +1,10 @@
+[package]
+name = "ms-prover"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ms-syntax = { path = "../ms-syntax" }
+ms-types = { path = "../ms-types" }
+ms-mir = { path = "../ms-mir" }

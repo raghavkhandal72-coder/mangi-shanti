@@ -1,0 +1,10 @@
+target/
+build_rattle*/
+rattle_out/
+**/__pycache__/
+*.pyc
+*.pyo
+*.tmp
+*.log
+.DS_Store
+Thumbs.db

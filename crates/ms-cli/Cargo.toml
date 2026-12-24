@@ -1,0 +1,13 @@
+[package]
+name = "ms-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ms-syntax = { path = "../ms-syntax" }
+ms-types = { path = "../ms-types" }
+ms-mir = { path = "../ms-mir" }
+ms-prover = { path = "../ms-prover" }
+ms-vm = { path = "../ms-vm" }
+ms-rattle = { path = "../ms-rattle" }

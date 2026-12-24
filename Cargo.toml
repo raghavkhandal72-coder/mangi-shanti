@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ms-syntax",
+    "crates/ms-types",
+    "crates/ms-mir",
+    "crates/ms-prover",
+    "crates/ms-vm",
+    "crates/ms-rattle",
+    "crates/ms-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+authors = ["Raghav <Maxima Engineering>"]

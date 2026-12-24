@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""
+Mangi Shanti (`ms`) — Google Security, Infrastructure & AI Safety Reproducibility Benchmark.
+
+Runs end-to-end verification across:
+  1. All 9 flagship `.ms` modules (static check, proof discharge, JSON attestation, SMT-LIB2 VCs, `@test`, Rattle/AnTT export)
+  2. Capability-audited sandbox execution (`03_agent_sandbox.ms`)
+  3. 8 negative CVE / soundness rejection checks verifying Mangi Shanti statically blocks each bug class
+  4. Adversarial Fuzz & Boundary Suite (~700 deterministic malformed byte vectors executed inside MIR VM)
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import random
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "bin"))
+import ms as ms_mod  # noqa: E402
+
+MS_PY = ROOT / "bin" / "ms.py"
+
+FLAGSHIPS = [
+    ("01_varint_wire.ms", "Chrome / Protobuf LEB128 Varint & Frame Parser"),
+    ("02_integrity_crypto.ms", "BoringSSL / Fiat-Crypto RFC 1950 Adler-32 & Mod-10"),
+    ("03_agent_sandbox.ms", "DeepMind / gVisor Capability-Sandboxed Agent Filter"),
+    ("04_cloud_quota.ms", "GCP / Borg Linear Cloud Quota Conservation Ledger"),
+    ("05_aidc_tspl.ms", "Maxima AIDC GS1 EAN-13 & Thermal Label Geometry"),
+    ("06_quic_wire.ms", "Chrome / GFE RFC 9000 QUIC Variable-Length Integer"),
+    ("07_mcp_policy_guard.ms", "DeepMind / Antigravity MCP Path-Traversal & Lease Guard"),
+    ("08_asn1_der.ms", "BoringSSL X.509 Canonical ASN.1 DER Tag & Length Parser"),
+    ("09_http2_hpack.ms", "Chrome / Envoy RFC 7541 HTTP/2 HPACK Prefix Integer"),
+]
+
+NEGATIVE_CVES = {
+    "integer_underflow_cve": (
+        "CWE-191 Integer Underflow",
+        """pub fn unguarded_sub(pkt_len: u64, hdr_len: u64) -> u64 uses [] { pkt_len - hdr_len }\n""",
+    ),
+    "oob_slice_read_cve": (
+        "CWE-125 Out-of-Bounds Read",
+        """pub fn bad_read(buf: bytes) -> u8 uses [] requires { len(buf) >= 4 } { buf[4] }\n""",
+    ),
+    "shift_overflow_ub": (
+        "CWE-758 Unbounded Bit-Shift",
+        """pub fn bad_shift(x: u64, s: u64) -> u64 uses [] requires { s <= 64 } { x << s }\n""",
+    ),
+    "infinite_loop_dos": (
+        "CWE-835 Non-Terminating Loop",
+        """@total\npub fn spin(n: u64) -> u64 uses [] {\n    let mut k: u64 = n;\n    while k > 0 invariant { true } { k -= 1; }\n    k\n}\n""",
+    ),
+    "linear_handle_leak": (
+        "CWE-401 Linear Resource Leak",
+        """linear record Lease { n: u64, invariant { n <= 10 } }\npub fn leak() -> u64 uses [] {\n    let l = Lease { n: 1 };\n    0\n}\n""",
+    ),
+    "branch_move_asymmetry": (
+        "CWE-415 Asymmetric Move Across Branch",
+        """linear record Lease { n: u64, invariant { n <= 10 } }\npub fn drop_lease(l: Lease) -> u64 uses [] { let Lease { n } = l; n }\npub fn branch_bug(flag: bool) -> u64 uses [] {\n    let l = Lease { n: 2 };\n    if flag { return drop_lease(l); }\n    1\n}\n""",
+    ),
+    "capability_escalation": (
+        "CWE-284 Side-Effect / Capability Smuggling",
+        """pub fn sneaky() -> u64 uses [] {\n    audit_event(1, 99);\n    0\n}\n""",
+    ),
+    "false_balance_conservation": (
+        "Broken Financial / Quota Loop Invariant",
+        """@total\npub fn bogus(limit: u64) -> u64 uses [] requires { limit <= 100 } {\n    let mut i: u64 = 0;\n    while i < limit invariant { i <= 3 } decreases { limit - i } {\n        i += 1;\n    }\n    i\n}\n""",
+    ),
+}
+
+
+def run_ms(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(MS_PY), *args],
+        cwd=str(ROOT),
+        text=True,
+        capture_output=True,
+    )
+
+
+def check_balanced_smt2(smt_text: str) -> int:
+    assert "(set-logic QF_NIA)" in smt_text, "Missing (set-logic QF_NIA)"
+    depth = 0
+    for line in smt_text.splitlines():
+        code = line.split(";", 1)[0]
+        for ch in code:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                assert depth >= 0, f"Unmatched `)` in SMT-LIB2: {line}"
+    assert depth == 0, f"Unclosed `(` depth={depth} in SMT-LIB2"
+    return smt_text.count("(check-sat)")
+
+
+def parse_and_verify(fname: str) -> dict:
+    src = (ROOT / "examples" / fname).read_text(encoding="utf-8")
+    prog = ms_mod.Parser(ms_mod.tokenize(src)).parse_program()
+    ms_mod.check_program(prog)
+    ms_mod.verify_program(prog)
+    return prog
+
+
+def run_adversarial_vm_suite() -> int:
+    cases = 0
+    rng = random.Random(20261224)
+
+    p_varint = parse_and_verify("01_varint_wire.ms")
+    for b in range(256):
+        res, _, _, _ = ms_mod.run_vm(p_varint, "decode_varint", args=[bytes([b]), 0])
+        assert res[1]["next_pos"] <= 1
+        cases += 1
+    for _ in range(80):
+        buf = bytes(rng.randrange(256) for _ in range(rng.randint(0, 14)))
+        res, _, _, _ = ms_mod.run_vm(p_varint, "decode_varint", args=[buf, 0])
+        assert res[1]["next_pos"] <= 10
+        cases += 1
+
+    p_quic = parse_and_verify("06_quic_wire.ms")
+    for lead in (0x00, 0x3F, 0x40, 0x7F, 0x80, 0xBF, 0xC0, 0xFF):
+        for tail_len in range(0, 9):
+            buf = bytes([lead]) + bytes(rng.randrange(256) for _ in range(tail_len))
+            res, _, _, _ = ms_mod.run_vm(p_quic, "decode_quic_varint", args=[buf, 0])
+            assert res[1]["bytes_read"] <= 8 and res[1]["value"] <= 4611686018427387903
+            cases += 1
+
+    p_der = parse_and_verify("08_asn1_der.ms")
+    # Every overlong non-canonical 1-byte DER encoding 0x81 0x00..0x7f must fail cleanly
+    for low in range(128):
+        res, _, _, _ = ms_mod.run_vm(p_der, "parse_der_tlv", args=[bytes([0x02, 0x81, low]) + b"\x00" * 130, 0])
+        assert not res[1]["ok"], f"Non-canonical 0x81 {low:#x} accepted!"
+        cases += 1
+    # Indefinite length, truncated headers, and random fuzz vectors
+    for _ in range(80):
+        buf = bytes(rng.randrange(256) for _ in range(rng.randint(0, 32)))
+        res, _, _, _ = ms_mod.run_vm(p_der, "parse_der_tlv", args=[buf, 0])
+        if res[1]["ok"]:
+            assert res[1]["total_len"] <= len(buf)
+        cases += 1
+
+    p_hpack = parse_and_verify("09_http2_hpack.ms")
+    # Continuation DoS bombs across all prefix widths 1..8 must never crash/infinite-loop
+    for bits in range(1, 9):
+        bomb = bytes([(1 << bits) - 1]) + b"\xff" * 16
+        res, _, _, _ = ms_mod.run_vm(p_hpack, "decode_hpack_int", args=[bomb, 0, bits])
+        assert not res[1]["ok"]
+        cases += 1
+    for _ in range(60):
+        buf = bytes(rng.randrange(256) for _ in range(rng.randint(0, 12)))
+        res, _, _, _ = ms_mod.run_vm(p_hpack, "decode_hpack_int", args=[buf, 0, rng.randint(1, 8)])
+        assert res[1]["value"] <= 268435710
+        cases += 1
+
+    p_mcp = parse_and_verify("07_mcp_policy_guard.ms")
+    bad_paths = [
+        b"", b"/", b"\\", b".", b"..", b"../x", b"a/../b", b"a/./b", b"a//b", b"a/",
+        b"C:foo", b"foo\x00bar", b"foo\x1b[31m", b"foo\x7fbar", b"a\\b",
+    ]
+    for bp in bad_paths:
+        ok, _, _, _ = ms_mod.run_vm(p_mcp, "validate_agent_relpath", args=[bp])
+        assert not ok, f"Unsafe path wrongly accepted: {bp!r}"
+        cases += 1
+
+    return cases
+
+
+def main() -> int:
+    print("========================================================================")
+    print(" Mangi Shanti (`ms`) -> Rattle/AnTT | Google Security & Infra Scorecard")
+    print("========================================================================")
+
+    total_goals = 0
+    total_tests = 0
+    total_steps = 0
+    total_smt_checks = 0
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = pathlib.Path(tmp)
+
+        print("\n[1/4] Verifying 9 Flagships (Prove + JSON + SMT-LIB2 + VM Test + Rattle Export)")
+        for fname, title in FLAGSHIPS:
+            ex = ROOT / "examples" / fname
+            rel = f"examples/{fname}"
+
+            pj = run_ms("prove", rel, "--json")
+            assert pj.returncode == 0, f"prove --json failed on {fname}: {pj.stderr}"
+            cert = json.loads(pj.stdout)
+            goals = cert["summary"]["discharged_goals"]
+            total_goals += goals
+
+            ps = run_ms("prove", rel, "--smt2")
+            assert ps.returncode == 0, f"prove --smt2 failed on {fname}: {ps.stderr}"
+            total_smt_checks += check_balanced_smt2(ps.stdout)
+
+            tr = run_ms("test", rel)
+            assert tr.returncode == 0, f"test failed on {fname}: {tr.stderr}"
+            steps_this = 0
+            tests_this = cert["summary"]["tests"]
+            for line in tr.stdout.splitlines():
+                if "VM steps)" in line:
+                    n = int(line.split("(")[1].split()[0])
+                    steps_this += n
+            total_tests += tests_this
+            total_steps += steps_this
+
+            rattle_dir = tmp_path / ex.stem
+            er = run_ms("emit-rattle", rel, "--out", str(rattle_dir), "--name", ex.stem)
+            assert er.returncode == 0, f"emit-rattle failed on {fname}: {er.stderr}"
+            assert (rattle_dir / "BUILD.bazel").exists()
+            assert (rattle_dir / "specs" / "Lib.antt").exists()
+            assert (rattle_dir / "proofs" / "Invariants.antt").exists()
+
+            print(
+                f"  [VERIFIED] {fname:<24} | goals={goals:>2} | tests={tests_this} ({steps_this:>4} VM steps) | {title}"
+            )
+
+        print("\n[2/4] Capability-Audited Sandboxed Execution (`03_agent_sandbox.ms`)")
+        sr = run_ms("run", "examples/03_agent_sandbox.ms", "--stdin", "Agent\x1b[31mOK\n")
+        assert sr.returncode == 0 and "Agent[31mOK" in sr.stdout
+        for line in sr.stdout.splitlines():
+            print(f"  {line}")
+
+        print("\n[3/4] Negative CVE & Soundness Gate (8/8 Unsafe Programs Statically Rejected)")
+        for name, (cwe, src) in NEGATIVE_CVES.items():
+            p = tmp_path / f"{name}.ms"
+            p.write_text(src, encoding="utf-8")
+            res = run_ms("prove", str(p))
+            combined = f"{res.stdout}\n{res.stderr}".strip()
+            assert res.returncode != 0, f"Negative CVE test unexpectedly passed: {name}"
+            assert "[parse" not in combined and "[syntax" not in combined, (
+                f"Unexpected syntax error in negative test {name}: {combined}"
+            )
+            diag = combined.splitlines()[0]
+            print(f"  [BLOCKED] {cwe:<38} -> {diag}")
+
+        print("\n[4/4] Adversarial Edge-Case & Malformed-Input Property Suite (MIR VM)")
+        adv_cases = run_adversarial_vm_suite()
+        print(f"  [PASS] {adv_cases} adversarial vectors executed cleanly (0 VM faults, 100% DER/HPACK/MCP rejection accuracy)")
+
+    print("\n------------------------------------------------------------------------")
+    print(
+        f" SUMMARY: 9/9 flagships verified ({total_goals} proof goals, {total_smt_checks} SMT2 check-sat VCs, "
+        f"{total_tests} @tests, {total_steps} VM steps) | 8/8 CVEs blocked | {adv_cases} fuzz vectors clean"
+    )
+    print("------------------------------------------------------------------------")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
