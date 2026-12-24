@@ -407,7 +407,7 @@ impl<'a> CheckerCtx<'a> {
             if let Some(info) = self.env.remove(&name) {
                 if info.ty.is_strictly_linear(self.records) && info.state == MoveState::Owned {
                     self.errors.push(TypeError {
-                        message: format!("linear local `{name}` dropped unconsumed at end of block"),
+                        message: format!("linear local `{name}` was not consumed before end of block"),
                         span: blk.span,
                     });
                 }
