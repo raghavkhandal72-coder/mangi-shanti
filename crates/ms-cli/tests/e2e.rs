@@ -28,7 +28,7 @@ fn run_example(rel: &str) {
 }
 
 #[test]
-fn verifies_and_runs_all_twelve_flagship_examples() {
+fn verifies_and_runs_all_flagship_examples() {
     for rel in [
         "examples/01_varint_wire.ms",
         "examples/02_integrity_crypto.ms",
@@ -42,6 +42,7 @@ fn verifies_and_runs_all_twelve_flagship_examples() {
         "examples/10_utf8_dfa.ms",
         "examples/11_merkle_audit.ms",
         "examples/12_elf_phdr_bounds.ms",
+        "examples/13_slice_frame_copy.ms",
     ] {
         run_example(rel);
     }
@@ -89,4 +90,44 @@ fn runs_sandbox_main_with_capability_audited_stdin_stdout() {
     .expect("sandbox main should execute cleanly");
     assert_eq!(out.stdout, b"Hello[31m World\n");
     assert_eq!(out.audit_log.len(), 2);
+}
+
+#[test]
+fn cli_emits_sarif_v21_and_runs_bench() {
+    use std::process::Command;
+
+    let exe = env!("CARGO_BIN_EXE_ms-cli");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+
+    let clean = Command::new(exe)
+        .args(["prove", "examples/13_slice_frame_copy.ms", "--sarif"])
+        .current_dir(&root)
+        .output()
+        .expect("run ms-cli prove --sarif");
+    assert!(clean.status.success(), "clean --sarif failed: {}", String::from_utf8_lossy(&clean.stderr));
+    let clean_out = String::from_utf8_lossy(&clean.stdout);
+    assert!(clean_out.contains("\"version\": \"2.1.0\""));
+    assert!(clean_out.contains("\"executionSuccessful\": true"));
+
+    let bad_path = std::env::temp_dir().join("ms_e2e_sarif_bad.ms");
+    std::fs::write(&bad_path, "pub fn bad(a: u64, b: u64) -> u64 uses [] { a - b }\n").unwrap();
+    let bad = Command::new(exe)
+        .args(["prove", bad_path.to_str().unwrap(), "--sarif"])
+        .current_dir(&root)
+        .output()
+        .expect("run ms-cli prove bad --sarif");
+    let _ = std::fs::remove_file(&bad_path);
+    assert!(!bad.status.success(), "unsafe program must fail with non-zero exit");
+    let bad_out = String::from_utf8_lossy(&bad.stdout);
+    assert!(bad_out.contains("\"ruleId\": \"MS-CWE-191\""), "unexpected SARIF: {bad_out}");
+    assert!(bad_out.contains("\"executionSuccessful\": false"));
+
+    let bench = Command::new(exe)
+        .args(["bench", "examples/04_cloud_quota.ms", "examples/13_slice_frame_copy.ms"])
+        .current_dir(&root)
+        .output()
+        .expect("run ms-cli bench");
+    assert!(bench.status.success());
+    let bench_out = String::from_utf8_lossy(&bench.stdout);
+    assert!(bench_out.contains("TOTAL: 2 file(s)"), "unexpected bench: {bench_out}");
 }

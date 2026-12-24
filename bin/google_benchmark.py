@@ -3,10 +3,11 @@
 Mangi Shanti (`ms`) — Google Security, Infrastructure & AI Safety Reproducibility Benchmark.
 
 Runs end-to-end verification across:
-  1. All 12 flagship `.ms` modules (static check, proof discharge, JSON attestation, SMT-LIB2 VCs, `@test`, Rattle/AnTT export)
+  1. All 13 flagship `.ms` modules (static check, proof discharge, JSON attestation, SMT-LIB2 VCs, `@test`, Rattle/AnTT export)
   2. Capability-audited sandbox execution (`03_agent_sandbox.ms`)
   3. 10 negative CVE / soundness rejection checks verifying Mangi Shanti statically blocks each bug class
-  4. Adversarial Fuzz & Boundary Suite (~1,000 deterministic malformed/edge vectors executed inside MIR VM)
+  4. SARIF 2.1.0 security telemetry validation across clean flagships & all 10 blocked CVEs
+  5. Adversarial Fuzz & Boundary Suite (~1,100+ deterministic malformed/edge vectors executed inside MIR VM) + stage timing
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import random
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "bin"))
@@ -37,7 +39,21 @@ FLAGSHIPS = [
     ("10_utf8_dfa.ms", "Chrome / V8 RFC 3629 Strict UTF-8 Byte-Stream Validator"),
     ("11_merkle_audit.ms", "Google CT / Trillian RFC 6962 Merkle Audit Verifier"),
     ("12_elf_phdr_bounds.ms", "Android / gVisor ELF64 PT_LOAD Sandbox Loader Guard"),
+    ("13_slice_frame_copy.ms", "Envoy / Chrome WebSocket Bounded Frame Slicer & XOR Unmasker"),
 ]
+
+EXPECTED_SARIF_RULES = {
+    "integer_underflow_cve": "MS-CWE-191",
+    "integer_mul_overflow_cve": "MS-CWE-190",
+    "oob_slice_read_cve": "MS-CWE-125",
+    "div_by_zero_trap": "MS-CWE-369",
+    "shift_overflow_ub": "MS-CWE-758",
+    "infinite_loop_dos": "MS-CWE-835",
+    "linear_handle_leak": "MS-CWE-401",
+    "branch_move_asymmetry": "MS-CWE-401",
+    "capability_escalation": "MS-CWE-284",
+    "false_balance_conservation": "MS-CWE-703",
+}
 
 NEGATIVE_CVES = {
     "integer_underflow_cve": (
@@ -217,6 +233,26 @@ def run_adversarial_vm_suite() -> int:
         res, _, _, _ = ms_mod.run_vm(p_elf, "validate_pt_load", args=[off, vaddr, fsz, msz, align, 65536])
         cases += 1
 
+    p_frame = parse_and_verify("13_slice_frame_copy.ms")
+    for claimed in (0, 5, 64, 65535):
+        hdr = bytes([claimed >> 8, claimed & 0xFF])
+        for tail in (b"", b"ABC", b"PAYLOAD_EXACT_OK"):
+            wire = hdr + tail
+            span_res, _, _, _ = ms_mod.run_vm(p_frame, "validate_frame_span", args=[wire, 0, 1024])
+            buf_res, _, _, _ = ms_mod.run_vm(p_frame, "extract_framed_payload", args=[wire, 0, 1024])
+            if claimed > len(tail) or claimed > 1024:
+                assert not span_res[1]["ok"] and len(buf_res) == 0
+            else:
+                assert span_res[1]["ok"] and len(buf_res) == claimed
+            cases += 1
+    for _ in range(96):
+        msg = bytes(rng.randrange(256) for _ in range(rng.randint(0, 24)))
+        key = [rng.randrange(256) for _ in range(4)]
+        masked, _, _, _ = ms_mod.run_vm(p_frame, "xor_mask_frame", args=[msg, key])
+        unmasked, _, _, _ = ms_mod.run_vm(p_frame, "xor_mask_frame", args=[masked, key])
+        assert bytes(unmasked) == msg
+        cases += 1
+
     return cases
 
 
@@ -225,15 +261,17 @@ def main() -> int:
     print(" Mangi Shanti (`ms`) -> Rattle/AnTT | Google Security & Infra Scorecard")
     print("========================================================================")
 
+    t_start = time.perf_counter()
     total_goals = 0
     total_tests = 0
     total_steps = 0
     total_smt_checks = 0
+    cve_sarif_hits = 0
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = pathlib.Path(tmp)
 
-        print("\n[1/4] Verifying 12 Flagships (Prove + JSON + SMT-LIB2 + VM Test + Rattle Export)")
+        print(f"\n[1/5] Verifying {len(FLAGSHIPS)} Flagships (Prove + JSON + SARIF + SMT-LIB2 + VM Test + Rattle Export)")
         for fname, title in FLAGSHIPS:
             ex = ROOT / "examples" / fname
             rel = f"examples/{fname}"
@@ -243,6 +281,13 @@ def main() -> int:
             cert = json.loads(pj.stdout)
             goals = cert["summary"]["discharged_goals"]
             total_goals += goals
+
+            sf = run_ms("prove", rel, "--sarif")
+            assert sf.returncode == 0, f"prove --sarif failed on {fname}: {sf.stderr}"
+            sarif_doc = json.loads(sf.stdout)
+            assert sarif_doc["version"] == "2.1.0"
+            assert sarif_doc["runs"][0]["results"] == []
+            assert sarif_doc["runs"][0]["invocations"][0]["executionSuccessful"] is True
 
             ps = run_ms("prove", rel, "--smt2")
             assert ps.returncode == 0, f"prove --smt2 failed on {fname}: {ps.stderr}"
@@ -270,13 +315,13 @@ def main() -> int:
                 f"  [VERIFIED] {fname:<24} | goals={goals:>2} | tests={tests_this} ({steps_this:>4} VM steps) | {title}"
             )
 
-        print("\n[2/4] Capability-Audited Sandboxed Execution (`03_agent_sandbox.ms`)")
+        print("\n[2/5] Capability-Audited Sandboxed Execution (`03_agent_sandbox.ms`)")
         sr = run_ms("run", "examples/03_agent_sandbox.ms", "--stdin", "Agent\x1b[31mOK\n")
         assert sr.returncode == 0 and "Agent[31mOK" in sr.stdout
         for line in sr.stdout.splitlines():
             print(f"  {line}")
 
-        print("\n[3/4] Negative CVE & Soundness Gate (10/10 Unsafe Programs Statically Rejected)")
+        print("\n[3/5] Negative CVE & Soundness Gate + [4/5] SARIF 2.1.0 CWE Classification (10/10 CVEs)")
         for name, (cwe, src) in NEGATIVE_CVES.items():
             p = tmp_path / f"{name}.ms"
             p.write_text(src, encoding="utf-8")
@@ -287,16 +332,33 @@ def main() -> int:
                 f"Unexpected syntax error in negative test {name}: {combined}"
             )
             diag = combined.splitlines()[0]
-            print(f"  [BLOCKED] {cwe:<40} -> {diag}")
 
-        print("\n[4/4] Adversarial Edge-Case & Differential Property Suite (MIR VM)")
+            sres = run_ms("prove", str(p), "--sarif")
+            assert sres.returncode == 1, f"Expected exit 1 on SARIF CVE {name}"
+            sdoc = json.loads(sres.stdout)
+            assert sdoc["version"] == "2.1.0"
+            assert sdoc["runs"][0]["invocations"][0]["executionSuccessful"] is False
+            got_rule = sdoc["runs"][0]["results"][0]["ruleId"]
+            assert got_rule == EXPECTED_SARIF_RULES[name], (
+                f"SARIF mismatch for {name}: got {got_rule}, expected {EXPECTED_SARIF_RULES[name]}"
+            )
+            cve_sarif_hits += 1
+            print(f"  [BLOCKED] {cwe:<40} | {got_rule:<10} -> {diag}")
+
+        print("\n[5/5] Adversarial Edge-Case & Differential Property Suite (MIR VM) + Profiler")
         adv_cases = run_adversarial_vm_suite()
-        print(f"  [PASS] {adv_cases} adversarial/differential vectors clean (0 VM faults, 100% UTF-8/DER/HPACK/MCP/ELF parity)")
+        bench = run_ms("bench", *[f"examples/{f}" for f, _ in FLAGSHIPS])
+        assert bench.returncode == 0, bench.stderr
+        bench_total = [ln for ln in bench.stdout.splitlines() if ln.startswith("TOTAL:")][0]
+        print(f"  [PASS] {adv_cases} adversarial/differential vectors clean (0 VM faults, UTF-8/DER/HPACK/MCP/ELF/Frame parity)")
+        print(f"  [BENCH] {bench_total}")
 
+    elapsed = time.perf_counter() - t_start
     print("\n------------------------------------------------------------------------")
     print(
-        f" SUMMARY: 12/12 flagships verified ({total_goals} proof goals, {total_smt_checks} SMT2 check-sat VCs, "
-        f"{total_tests} @tests, {total_steps} VM steps) | 10/10 CVEs blocked | {adv_cases} fuzz vectors clean"
+        f" SUMMARY ({elapsed:.2f}s): {len(FLAGSHIPS)}/{len(FLAGSHIPS)} flagships verified ({total_goals} proof goals, "
+        f"{total_smt_checks} SMT2 check-sat VCs, {total_tests} @tests, {total_steps} VM steps) | "
+        f"10/10 CVEs blocked ({cve_sarif_hits}/10 SARIF CWEs) | {adv_cases} fuzz vectors clean"
     )
     print("------------------------------------------------------------------------")
     return 0

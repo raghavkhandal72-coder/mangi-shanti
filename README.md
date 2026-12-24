@@ -15,7 +15,7 @@
 | Static Verifier | [`crates/ms-prover`](crates/ms-prover/src/lib.rs) | `compiler/proving` | Path-sensitive Interval + Difference-Bound Matrix (DBM) + Affine Conservation Solver |
 | MIR VM | [`crates/ms-vm`](crates/ms-vm/src/lib.rs) | `compiler/interpreter` | Deterministic, capability-audited zero-panic interpreter & `@test` runner |
 | Rattle Exporter | [`crates/ms-rattle`](crates/ms-rattle/src/lib.rs) | `rattle` + `antt` | Transpiles verified `.ms` crates to `BUILD.bazel`, `.rt`, and AnTT `.antt` stubs |
-| Compiler CLI | [`crates/ms-cli`](crates/ms-cli/src/main.rs) + [`bin/ms.py`](bin/ms.py) | `compiler/driver` | `check`, `prove` (`--json` / `--smt2`), `test`, `run`, and `emit-rattle` CLI |
+| Compiler CLI | [`crates/ms-cli`](crates/ms-cli/src/main.rs) + [`bin/ms.py`](bin/ms.py) | `compiler/driver` | `check`, `prove` (`--json` / `--smt2` / `--sarif`), `test`, `run`, `emit-rattle`, `bench` |
 
 ## Flagship Verified Programs (`examples/`)
 
@@ -31,6 +31,7 @@
 10. [**`examples/10_utf8_dfa.ms`**](examples/10_utf8_dfa.ms) — *Chrome / V8 RFC 3629 Strict UTF-8 Validator*: Statically bounded `1..=4` byte progress blocking overlong encodings, UTF-16 surrogates (`U+D800..U+DFFF`), and truncated sequences.
 11. [**`examples/11_merkle_audit.ms`**](examples/11_merkle_audit.ms) — *Google CT / Trillian RFC 6962 Merkle Audit Verifier*: Bounded 30-level CT inclusion proof index & 64-bit hash folding (`pos == used * 8 <= len(proof_bytes)`).
 12. [**`examples/12_elf_phdr_bounds.ms`**](examples/12_elf_phdr_bounds.ms) — *Android / gVisor ELF64 `PT_LOAD` Sandbox Loader Guard*: Statically blocks 64-bit segment wrap, `filesz > memsz`, div-by-zero `p_align == 0`, and kernel-space VA wrap.
+13. [**`examples/13_slice_frame_copy.ms`**](examples/13_slice_frame_copy.ms) — *Envoy / Chrome WebSocket Bounded Frame Slicer & XOR Unmasker*: Proves zero Heartbleed-style over-read (`offset + 2 + payload_len <= len(wire)`) and RFC 6455 `mask_key[i % 4]` bounds (`52` proof goals).
 
 ## Google Security & Infra Showcase Docs
 
@@ -41,7 +42,7 @@
 
 ## Running Right Now
 
-### One-Command Google Benchmark & CVE Gate (12 Flagships + 10 CVEs + 1,019 Fuzz/Diff Cases)
+### One-Command Google Benchmark, SARIF & CVE Gate (13 Flagships + 10 CVEs + 1,127 Fuzz/Diff Cases)
 
 ```powershell
 E:\mangi_shanti\google_showcase.bat
@@ -51,7 +52,9 @@ E:\mangi_shanti\google_showcase.bat
 
 ```powershell
 E:\mangi_shanti\ms.bat prove examples\06_quic_wire.ms --json
+E:\mangi_shanti\ms.bat prove examples\13_slice_frame_copy.ms --sarif
 E:\mangi_shanti\ms.bat prove examples\04_cloud_quota.ms --smt2
+E:\mangi_shanti\ms.bat bench examples\*.ms
 E:\mangi_shanti\ms.bat test examples\08_asn1_der.ms
 E:\mangi_shanti\ms.bat test examples\09_http2_hpack.ms
 E:\mangi_shanti\ms.bat run examples\03_agent_sandbox.ms --stdin "Agent\x1b[31mOK\n"

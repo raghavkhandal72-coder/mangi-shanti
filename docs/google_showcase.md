@@ -1,7 +1,7 @@
 # Mangi Shanti (`ms`) — Google Security, Infrastructure & AI Safety Technical Showcase
 
 **Repository:** `https://github.com/raghavkhandal72-coder/mangi-shanti` (`E:\mangi_shanti`)  
-**Origin:** Engineered by reverse-engineering Anthropic's **Rattle (`E:\rattle\rattle\compiler`)** pipeline and AnTT specification architecture into a standalone formally verified systems & policy language backed by a zero-dependency 7-crate Rust compiler toolchain, an SMT-LIB 2.6 VC exporter, and a deterministic Windows/cross-platform execution runner.  
+**Origin:** Engineered by reverse-engineering Anthropic's **Rattle (`E:\rattle\rattle\compiler`)** pipeline and AnTT specification architecture into a standalone formally verified systems & policy language backed by a zero-dependency 7-crate Rust compiler toolchain, SARIF 2.1.0 diagnostics, an SMT-LIB 2.6 VC exporter, and a deterministic Windows/cross-platform execution runner.  
 **Threat Model & Comparison:** See [`docs/threat_model.md`](threat_model.md) for Trusted Computing Base (TCB), soundness boundaries, and side-by-side comparison vs Google **Wuffs**, **Rust + Kani**, and **Anthropic Rattle/AnTT**.
 
 ---
@@ -16,7 +16,7 @@ Modern Google infrastructure (Chrome/Wuffs, V8, Envoy/HTTP-2, QUIC/GFE, BoringSS
 4. **Leaked Capability Tokens / Double-Spent Quotas on Error Branches** (`CWE-401`, `CWE-415`)
 5. **Side-Effect & Tool-Call Escalation Inside AI Agent Code** (`CWE-284`, traversal `..`, control-byte smuggling)
 
-**Mangi Shanti (`ms`)** eliminates these at **compile/proof time** via path-sensitive Interval + Difference-Bound Matrix (DBM) + Affine Conservation proofs, linear move tracking across control-flow merges, explicit `uses [...]` capability confinement, `@total` termination ranking measures (`decreases`), SMT-LIB 2.6 (`--smt2`) external solver VC emission, and an export bridge targeting **Rattle `.rt` / AnTT `.antt` / Bazel** (`emit-rattle`).
+**Mangi Shanti (`ms`)** eliminates these at **compile/proof time** via path-sensitive Interval + Difference-Bound Matrix (DBM) + Affine Conservation proofs, linear move tracking across control-flow merges, explicit `uses [...]` capability confinement, `@total` termination ranking measures (`decreases`), SARIF 2.1.0 CWE diagnostics (`--sarif`), SMT-LIB 2.6 (`--smt2`) external solver VC emission, and an export bridge targeting **Rattle `.rt` / AnTT `.antt` / Bazel** (`emit-rattle`).
 
 ---
 
@@ -27,7 +27,7 @@ Run everything cleanly in one command:
 E:\mangi_shanti\google_showcase.bat
 ```
 
-### Verified Flagship Matrix (12/12 Verified · 416 Static Proof Goals · 38 SMT2 VCs · 13 `@test`s · 2,367 VM Steps)
+### Verified Flagship Matrix (13/13 Verified · 468 Static Proof Goals · 44 SMT2 VCs · 14 `@test`s · 2,494 VM Steps)
 
 | Module | Google Target Domain | Static Proof Goals | `@test` Execution | Proven Properties |
 | :--- | :--- | :---: | :---: | :--- |
@@ -43,42 +43,45 @@ E:\mangi_shanti\google_showcase.bat
 | [`examples/10_utf8_dfa.ms`](../examples/10_utf8_dfa.ms) | Chrome / V8 RFC 3629 UTF-8 Validator | 24 | 1/1 (182 VM steps) | Strictly blocks overlong UTF-8 (`C0`/`E0 80..`/`F0 80..`), UTF-16 surrogates (`ED A0..`), `> U+10FFFF`, and truncated sequences |
 | [`examples/11_merkle_audit.ms`](../examples/11_merkle_audit.ms) | Google CT / Trillian RFC 6962 Merkle Audit Verifier | 65 | 1/1 (101 VM steps) | Bounded 30-level CT inclusion proof verification (`pos == used * 8 <= len(proof_bytes)`), zero shift/OOB faults, root digest folding |
 | [`examples/12_elf_phdr_bounds.ms`](../examples/12_elf_phdr_bounds.ms) | Android / gVisor ELF64 `PT_LOAD` Sandbox Loader Guard | 27 | 1/1 (37 VM steps) | Statically blocks 64-bit `filesz > memsz`, `phoff + phnum * 56` wrap, `p_align == 0` div-by-zero, and kernel-space VA wrap |
+| [`examples/13_slice_frame_copy.ms`](../examples/13_slice_frame_copy.ms) | Envoy / Chrome WebSocket Bounded Frame Slicer & XOR Unmasker | 52 | 1/1 (127 VM steps) | Eliminates Heartbleed-style over-reads (`offset + 2 + payload_len <= len(wire)`) and proves `mask_key[i % 4]` bounds with zero panics |
 
 ---
 
-## 3. Static Rejection of 10 Classic CWE Classes + 1,019 Adversarial/Differential VM Vectors
+## 3. Static Rejection of 10 Classic CWE Classes (SARIF 2.1.0) + 1,127 Adversarial/Differential VM Vectors
 
-Verified automatically inside `google_showcase.bat` (all 10 unsafe counterparts exit `rc=1` prior to execution):
+Verified automatically inside `google_showcase.bat` (all 10 unsafe counterparts exit `rc=1` prior to execution and emit machine-readable **SARIF 2.1.0** `MS-CWE-*` findings):
 
-| CWE / Bug Class | Exact Static Compiler / Prover Diagnostic |
-| :--- | :--- |
-| `CWE-191` Integer Underflow (`pkt_len - hdr_len`) | `[proof 1:75] (unguarded_sub::arith_bounds) - result [-18446744073709551615, 18446744073709551615] fits u64` |
-| `CWE-190` Segment Multiplication Overflow (`phnum * entsz`) | `[proof 1:65] (phdr_wrap::arith_bounds) * result [0, 340282366920938463426481119284349108225] fits u64` |
-| `CWE-125` Out-of-Bounds Read (`buf[4]` when `len >= 4`) | `[proof 1:75] (bad_read::in_bounds) index into buf proved < len(buf)` |
-| `CWE-369` Divide / Modulo by Zero (`off % align`) | `[proof 1:59] (bad_mod::nonzero_divisor) divisor range [0, 18446744073709551615] nonzero` |
-| `CWE-758` Unbounded Bit-Shift (`x << s` with `s <= 64`) | `[proof 1:74] (bad_shift::shift_width) shift within 0..64` |
-| `CWE-835` Non-Terminating `@total` Loop | `[proof 4:5] (spin::total_loop_decreases) @total loop missing decreases` |
-| `CWE-401` Linear Resource Leak (`Lease` dropped unconsumed) | `[move 2:30] linear l dropped unconsumed at scope end` |
-| `CWE-415` Asymmetric Move Across `if/else` Branch | `[move 3:46] linear l dropped unconsumed at scope end` |
-| `CWE-284` Side-Effect / Capability Smuggling (`uses []` calling `audit_event`) | `[capability 2:5] calling audit_event requires ['audit'] not in caller uses` |
-| Broken Quota / Loop Conservation Invariant | `[proof 4:35] (bogus::loop_preserved_0) loop invariant #0 preserved` |
+| CWE / Bug Class | SARIF Rule | Exact Static Compiler / Prover Diagnostic |
+| :--- | :---: | :--- |
+| `CWE-191` Integer Underflow (`pkt_len - hdr_len`) | `MS-CWE-191` | `[proof 1:75] (unguarded_sub::arith_bounds) - result [-18446744073709551615, 18446744073709551615] fits u64` |
+| `CWE-190` Segment Multiplication Overflow (`phnum * entsz`) | `MS-CWE-190` | `[proof 1:65] (phdr_wrap::arith_bounds) * result [0, 340282366920938463426481119284349108225] fits u64` |
+| `CWE-125` Out-of-Bounds Read (`buf[4]` when `len >= 4`) | `MS-CWE-125` | `[proof 1:75] (bad_read::in_bounds) index into buf proved < len(buf)` |
+| `CWE-369` Divide / Modulo by Zero (`off % align`) | `MS-CWE-369` | `[proof 1:59] (bad_mod::nonzero_divisor) divisor range [0, 18446744073709551615] nonzero` |
+| `CWE-758` Unbounded Bit-Shift (`x << s` with `s <= 64`) | `MS-CWE-758` | `[proof 1:74] (bad_shift::shift_width) shift within 0..64` |
+| `CWE-835` Non-Terminating `@total` Loop | `MS-CWE-835` | `[proof 4:5] (spin::total_loop_decreases) @total loop missing decreases` |
+| `CWE-401` Linear Resource Leak (`Lease` dropped unconsumed) | `MS-CWE-401` | `[move 2:30] linear l dropped unconsumed at scope end` |
+| `CWE-415` Asymmetric Move Across `if/else` Branch | `MS-CWE-401` | `[move 3:46] linear l dropped unconsumed at scope end` |
+| `CWE-284` Side-Effect / Capability Smuggling (`uses []` calling `audit_event`) | `MS-CWE-284` | `[capability 2:5] calling audit_event requires ['audit'] not in caller uses` |
+| Broken Quota / Loop Conservation Invariant | `MS-CWE-703` | `[proof 4:35] (bogus::loop_preserved_0) loop invariant #0 preserved` |
 
-Additionally, `[4/4]` in `google_showcase.bat` executes **1,019 deterministic boundary, fuzz, and differential vectors** across all parsers (including differential oracle testing of `utf8_valid` against Python stdlib UTF-8 decoding) with **0 VM faults**.
+Additionally, `[5/5]` in `google_showcase.bat` executes **1,127 deterministic boundary, fuzz, and differential vectors** across all parsers (including differential oracle testing of `utf8_valid` against Python stdlib UTF-8 decoding and Heartbleed/WebSocket roundtrips) with **0 VM faults**, alongside stage-by-stage verification timing (`ms bench`).
 
 ---
 
-## 4. Machine-Readable Proof Attestation, SMT-LIB 2.6 Export & Rattle Export
+## 4. Machine-Readable Proof Attestation, SARIF 2.1.0, SMT-LIB 2.6 & Rattle Export
 
-### CI / SLSA JSON Proof Certificates
+### CI / SLSA JSON Proof Certificates & GitHub Code Scanning SARIF 2.1.0
 ```powershell
 E:\mangi_shanti\ms.bat prove examples\06_quic_wire.ms --json
+E:\mangi_shanti\ms.bat prove examples\13_slice_frame_copy.ms --sarif
+E:\mangi_shanti\ms.bat bench examples\01_varint_wire.ms examples\13_slice_frame_copy.ms
 ```
 
 ### Independent SMT-LIB 2.6 Verification Conditions (`QF_NIA`)
 ```powershell
 E:\mangi_shanti\ms.bat prove examples\04_cloud_quota.ms --smt2
 ```
-Emits standard `(set-logic QF_NIA)` preconditions and negated postcondition/record-invariant `(check-sat)` obligations (11 `check-sat` queries on `04_cloud_quota.ms`) compatible with external SMT solvers (`z3`, `cvc5`).
+Emits standard `(set-logic QF_NIA)` preconditions and negated postcondition/record-invariant `(check-sat)` obligations (44 total `check-sat` queries across the suite; Z3 cross-checked in CI across `04_cloud_quota.ms`, `05_aidc_tspl.ms`, `07_mcp_policy_guard.ms`, and `13_slice_frame_copy.ms`).
 
 ### Rattle / AnTT Bazel Export
 ```powershell
@@ -91,5 +94,5 @@ Generates `BUILD.bazel` (`rattle_library` / `rattle_binary` + `rattle_test`), `s
 ## 5. Toolchain Verification & Linux CI Notes
 
 - **Rust Workspace (`crates/ms-syntax`, `ms-types`, `ms-mir`, `ms-prover`, `ms-vm`, `ms-rattle`, `ms-cli`):** Zero external Cargo dependencies (`std`-only). `cargo check --workspace --all-targets` and strict `cargo clippy --workspace --all-targets -- -D warnings` pass with zero warnings (`rc=0`).
-- **Native Test Linking Note on This Windows Host:** `cargo test --workspace` compiles Rust targets down to `rust-lld`, which currently lacks Windows SDK import libraries (`kernel32.lib`, `ntdll.lib`, `userenv.lib`, `ws2_32.lib`, `dbghelp.lib`) in `C:/Users/dell/AppData/Local/cargo-xwin/xwin/...` (and no WSL distribution is installed on this host). On Linux, macOS, or Windows with MSVC/Windows SDK `.lib` files installed — automated in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and [`scripts/verify_rattle_linux.sh`](../scripts/verify_rattle_linux.sh) — `cargo test --workspace` links and runs [`crates/ms-cli/tests/e2e.rs`](../crates/ms-cli/tests/e2e.rs) across all 12 flagships + 10 negative CWE gates, and CI runs `z3` directly on emitted `--smt2` VCs.
+- **Native Test Linking Note on This Windows Host:** `cargo test --workspace` compiles Rust targets down to `rust-lld`, which currently lacks Windows SDK import libraries (`kernel32.lib`, `ntdll.lib`, `userenv.lib`, `ws2_32.lib`, `dbghelp.lib`) in `C:/Users/dell/AppData/Local/cargo-xwin/xwin/...` (and no WSL distribution is installed on this host). On Linux, macOS, or Windows with MSVC/Windows SDK `.lib` files installed — automated in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and [`scripts/verify_rattle_linux.sh`](../scripts/verify_rattle_linux.sh) — `cargo test --workspace` links and runs [`crates/ms-cli/tests/e2e.rs`](../crates/ms-cli/tests/e2e.rs) across all 13 flagships, 10 negative CWE gates, SARIF 2.1.0, and `ms bench`, while CI runs `z3` directly on emitted `--smt2` VCs and uploads verified SARIF/SMT2/Rattle artifacts.
 - **Full Feature-Parity Runner (`bin/ms.py` / `ms.bat`):** Executes the complete parser, linear/capability checker, Interval+DBM+Affine prover, VM, JSON attestation, SMT-LIB 2.6 VC emitter, differential/adversarial fuzz harness, and Rattle exporter natively on Windows today.

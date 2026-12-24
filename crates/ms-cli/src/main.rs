@@ -8,8 +8,9 @@ use ms_vm::{run_all_tests, run_function, VmConfig};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process;
+use std::time::Instant;
 
 fn escape_json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -20,6 +21,7 @@ fn escape_json(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
             c => out.push(c),
         }
     }
@@ -30,10 +32,234 @@ fn print_usage() {
     eprintln!("Mangi Shanti (`ms`) Compiler & Formal Verifier CLI");
     eprintln!("Usage:");
     eprintln!("  ms check <file.ms>");
-    eprintln!("  ms prove <file.ms> [--json | --smt2]");
+    eprintln!("  ms prove <file.ms> [--json | --smt2 | --sarif] [--sarif-out <path>]");
     eprintln!("  ms test <file.ms>");
     eprintln!("  ms run <file.ms> [--stdin <text>]");
     eprintln!("  ms emit-rattle <file.ms> --out <dir> [--name <crate>]");
+    eprintln!("  ms bench <file.ms>...");
+}
+
+struct SarifFinding {
+    rule_id: &'static str,
+    goal: String,
+    message: String,
+    line: usize,
+    col: usize,
+}
+
+const SARIF_RULES: &[(&str, &str, &str)] = &[
+    ("MS-SYNTAX", "SyntaxError", "Mangi Shanti lexical or parser error"),
+    ("MS-TYPE", "TypeCheckError", "Static type system mismatch"),
+    ("MS-CWE-125", "OutOfBoundsAccess", "CWE-125: Unproven slice or buffer bounds access"),
+    ("MS-CWE-190", "IntegerOverflow", "CWE-190: Arithmetic overflow or narrowing conversion"),
+    ("MS-CWE-191", "IntegerUnderflow", "CWE-191: Unsigned arithmetic underflow"),
+    ("MS-CWE-284", "CapabilityViolation", "CWE-284: Undeclared capability or @total/@never_panics violation"),
+    ("MS-CWE-369", "DivideByZero", "CWE-369: Unproven non-zero divisor or modulus"),
+    ("MS-CWE-401", "LinearResourceError", "CWE-401/415: Linear value leak, use-after-move, or branch asymmetry"),
+    ("MS-CWE-703", "ContractFailure", "CWE-703: Unproven precondition, postcondition, or invariant"),
+    ("MS-CWE-758", "UnboundedShift", "CWE-758: Bit-shift count may exceed bit-width"),
+    ("MS-CWE-835", "NonTermination", "CWE-835: Loop missing or non-decreasing termination measure"),
+];
+
+fn classify_sarif_rule(stage: &str, goal_name: &str, message: &str) -> &'static str {
+    if stage == "syntax" {
+        return "MS-SYNTAX";
+    }
+    let m = message.to_ascii_lowercase();
+    let g = goal_name.to_ascii_lowercase();
+    if g.contains("decreas") || m.contains("decreas") || m.contains("terminat") {
+        return "MS-CWE-835";
+    }
+    if m.contains("capabilit") || m.contains("not in caller") || m.contains("uses [") || m.contains("@total") || m.contains("@never_panics") {
+        return "MS-CWE-284";
+    }
+    if m.contains("linear") || m.contains("not consumed") || m.contains("unconsumed") || m.contains("moved") {
+        return "MS-CWE-401";
+    }
+    if m.contains("underflow") || (m.contains("[-") && (m.contains("arith_bounds") || m.contains("- result") || g.contains("arith"))) {
+        return "MS-CWE-191";
+    }
+    if g.contains("in_bounds") || g.contains("slice") || m.contains("in_bounds") || m.contains("index into") || m.contains("out of bounds") || m.contains("out-of-bounds") {
+        return "MS-CWE-125";
+    }
+    if g.contains("divisor") || m.contains("divisor") || m.contains("divide by zero") || m.contains("modulo by zero") {
+        return "MS-CWE-369";
+    }
+    if g.contains("shift") || m.contains("shift") {
+        return "MS-CWE-758";
+    }
+    if g.contains("arith") || g.contains("cast") || m.contains("arith_bounds") || m.contains("overflow") || m.contains("fits `u") || m.contains("fits `i") || m.contains("narrow") {
+        return "MS-CWE-190";
+    }
+    if stage == "proof" {
+        "MS-CWE-703"
+    } else {
+        "MS-TYPE"
+    }
+}
+
+fn normalize_sarif_uri(path: &Path) -> String {
+    let raw = path.display().to_string().replace('\\', "/");
+    raw.strip_prefix("./").unwrap_or(&raw).to_string()
+}
+
+fn render_sarif(
+    file_path: &Path,
+    findings: &[SarifFinding],
+    summary: Option<(usize, usize, usize, usize)>,
+) -> String {
+    let uri = normalize_sarif_uri(file_path);
+    let success = findings.is_empty();
+    let mut out = String::from("{\n");
+    out.push_str("  \"$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\",\n");
+    out.push_str("  \"version\": \"2.1.0\",\n");
+    out.push_str("  \"runs\": [\n    {\n");
+    out.push_str("      \"tool\": {\n        \"driver\": {\n");
+    out.push_str("          \"name\": \"Mangi Shanti (`ms`) Formal Verifier\",\n");
+    out.push_str("          \"semanticVersion\": \"0.1.0\",\n");
+    out.push_str("          \"informationUri\": \"https://github.com/raghavkhandal72-coder/mangi-shanti\",\n");
+    out.push_str("          \"rules\": [\n");
+    for (idx, (id, name, desc)) in SARIF_RULES.iter().enumerate() {
+        let comma = if idx + 1 < SARIF_RULES.len() { "," } else { "" };
+        out.push_str(&format!(
+            "            {{\"id\": \"{id}\", \"name\": \"{name}\", \"shortDescription\": {{\"text\": \"{}\"}}, \"defaultConfiguration\": {{\"level\": \"error\"}}}}{comma}\n",
+            escape_json(desc)
+        ));
+    }
+    out.push_str("          ]\n        }\n      },\n");
+    out.push_str("      \"results\": [\n");
+    for (idx, f) in findings.iter().enumerate() {
+        let comma = if idx + 1 < findings.len() { "," } else { "" };
+        let line = f.line.max(1);
+        let col = f.col.max(1);
+        let msg = if f.goal.is_empty() {
+            f.message.clone()
+        } else {
+            format!("[{}] {}", f.goal, f.message)
+        };
+        out.push_str(&format!(
+            "        {{\"ruleId\": \"{}\", \"level\": \"error\", \"message\": {{\"text\": \"{}\"}}, \"locations\": [{{\"physicalLocation\": {{\"artifactLocation\": {{\"uri\": \"{}\"}}, \"region\": {{\"startLine\": {line}, \"startColumn\": {col}}}}}}}]}}{comma}\n",
+            f.rule_id,
+            escape_json(&msg),
+            escape_json(&uri)
+        ));
+    }
+    out.push_str("      ],\n");
+    out.push_str("      \"invocations\": [\n        {\n");
+    out.push_str(&format!("          \"executionSuccessful\": {success}"));
+    if let Some((records, fns, tests, goals)) = summary {
+        out.push_str(",\n          \"properties\": {\n");
+        out.push_str("            \"language\": \"Mangi Shanti (ms)\",\n");
+        out.push_str("            \"targetBackend\": \"Rattle/AnTT (x86_64-linux)\",\n");
+        out.push_str(&format!("            \"records\": {records},\n"));
+        out.push_str(&format!("            \"functions\": {fns},\n"));
+        out.push_str(&format!("            \"tests\": {tests},\n"));
+        out.push_str(&format!("            \"dischargedGoals\": {goals}\n"));
+        out.push_str("          }\n");
+    } else {
+        out.push('\n');
+    }
+    out.push_str("        }\n      ]\n");
+    out.push_str("    }\n  ]\n}");
+    out
+}
+
+fn emit_sarif_and_exit(
+    stdout_flag: bool,
+    sarif_out: Option<&PathBuf>,
+    file_path: &Path,
+    findings: &[SarifFinding],
+) -> ! {
+    let payload = render_sarif(file_path, findings, None);
+    if let Some(out_path) = sarif_out {
+        if let Err(e) = fs::write(out_path, format!("{payload}\n")) {
+            eprintln!("failed writing SARIF to `{}`: {e}", out_path.display());
+        }
+    }
+    if stdout_flag {
+        println!("{payload}");
+    }
+    process::exit(1);
+}
+
+fn parse_sarif_out_arg(args: &[String]) -> Option<PathBuf> {
+    let mut i = 3;
+    while i < args.len() {
+        if args[i] == "--sarif-out" && i + 1 < args.len() {
+            return Some(PathBuf::from(&args[i + 1]));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn run_bench_cmd(files: &[String]) -> i32 {
+    println!("Mangi Shanti (`ms bench`) - Native Rust Compiler & Prover Timing");
+    let mut total_goals = 0usize;
+    let mut total_parse_ms = 0.0f64;
+    let mut total_type_ms = 0.0f64;
+    let mut total_prove_ms = 0.0f64;
+    for raw in files {
+        let p = PathBuf::from(raw);
+        let src = match fs::read_to_string(&p) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error reading `{}`: {e}", p.display());
+                return 1;
+            }
+        };
+        let t0 = Instant::now();
+        let ast = match parse_program(&src) {
+            Ok(a) => a,
+            Err(es) => {
+                eprintln!("[syntax {}] {} error(s)", p.display(), es.len());
+                return 1;
+            }
+        };
+        let parse_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        let checked = match check_program(&ast) {
+            Ok(c) => c,
+            Err(es) => {
+                eprintln!("[type {}] {} error(s)", p.display(), es.len());
+                return 1;
+            }
+        };
+        let mir = lower_program(&checked);
+        let type_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        let t2 = Instant::now();
+        let report = match verify_program(&mir) {
+            Ok(r) => r,
+            Err(es) => {
+                eprintln!("[proof-fail {}] {} error(s)", p.display(), es.len());
+                return 1;
+            }
+        };
+        let prove_ms = t2.elapsed().as_secs_f64() * 1000.0;
+        let goals = report.passed_count();
+        let sum_ms = parse_ms + type_ms + prove_ms;
+        total_goals += goals;
+        total_parse_ms += parse_ms;
+        total_type_ms += type_ms;
+        total_prove_ms += prove_ms;
+        println!(
+            "  [BENCH] {:<30} | goals={:>3} | parse={:>5.2}ms | check+mir={:>5.2}ms | prove={:>6.2}ms | total={:>6.2}ms",
+            raw, goals, parse_ms, type_ms, prove_ms, sum_ms
+        );
+    }
+    let grand = total_parse_ms + total_type_ms + total_prove_ms;
+    let goals_per_sec = if grand > 0.0 {
+        (total_goals as f64) / (grand / 1000.0)
+    } else {
+        0.0
+    };
+    println!(
+        "TOTAL: {} file(s), {} proof goals in {:.2}ms (parse={:.2}ms, check+mir={:.2}ms, prove={:.2}ms, {:.0} goals/sec)",
+        files.len(), total_goals, grand, total_parse_ms, total_type_ms, total_prove_ms, goals_per_sec
+    );
+    0
 }
 
 fn main() {
@@ -43,7 +269,12 @@ fn main() {
         process::exit(2);
     }
     let cmd = args[1].as_str();
+    if cmd == "bench" {
+        process::exit(run_bench_cmd(&args[2..]));
+    }
     let file_path = PathBuf::from(&args[2]);
+    let as_sarif = args.iter().any(|a| a == "--sarif");
+    let sarif_out = parse_sarif_out_arg(&args);
     let src = match fs::read_to_string(&file_path) {
         Ok(s) => s,
         Err(e) => {
@@ -55,6 +286,19 @@ fn main() {
     let ast = match parse_program(&src) {
         Ok(p) => p,
         Err(es) => {
+            if as_sarif || sarif_out.is_some() {
+                let findings: Vec<SarifFinding> = es
+                    .into_iter()
+                    .map(|e| SarifFinding {
+                        rule_id: "MS-SYNTAX",
+                        goal: String::new(),
+                        message: e.message,
+                        line: e.span.line,
+                        col: e.span.col,
+                    })
+                    .collect();
+                emit_sarif_and_exit(as_sarif, sarif_out.as_ref(), &file_path, &findings);
+            }
             for e in es {
                 eprintln!("[syntax {}:{}:{}] {}", file_path.display(), e.span.line, e.span.col, e.message);
             }
@@ -65,6 +309,19 @@ fn main() {
     let checked = match check_program(&ast) {
         Ok(c) => c,
         Err(es) => {
+            if as_sarif || sarif_out.is_some() {
+                let findings: Vec<SarifFinding> = es
+                    .into_iter()
+                    .map(|e| SarifFinding {
+                        rule_id: classify_sarif_rule("type", "", &e.message),
+                        goal: String::new(),
+                        message: e.message,
+                        line: e.span.line,
+                        col: e.span.col,
+                    })
+                    .collect();
+                emit_sarif_and_exit(as_sarif, sarif_out.as_ref(), &file_path, &findings);
+            }
             for e in es {
                 eprintln!("[type/move/cap {}:{}:{}] {}", file_path.display(), e.span.line, e.span.col, e.message);
             }
@@ -87,6 +344,19 @@ fn main() {
     let report = match verify_program(&mir) {
         Ok(r) => r,
         Err(es) => {
+            if as_sarif || sarif_out.is_some() {
+                let findings: Vec<SarifFinding> = es
+                    .into_iter()
+                    .map(|e| SarifFinding {
+                        rule_id: classify_sarif_rule("proof", &e.goal_name, &e.message),
+                        goal: format!("{}::{}", e.fn_name, e.goal_name),
+                        message: e.message,
+                        line: e.span.line,
+                        col: e.span.col,
+                    })
+                    .collect();
+                emit_sarif_and_exit(as_sarif, sarif_out.as_ref(), &file_path, &findings);
+            }
             for e in es {
                 eprintln!(
                     "[proof-fail {}:{}:{}] ({}::{}) {}",
@@ -106,7 +376,35 @@ fn main() {
         "prove" => {
             let as_json = args.iter().any(|a| a == "--json");
             let as_smt2 = args.iter().any(|a| a == "--smt2");
-            if as_smt2 {
+            if let Some(ref out_path) = sarif_out {
+                let payload = render_sarif(
+                    &file_path,
+                    &[],
+                    Some((
+                        checked.records.len(),
+                        checked.fns.len(),
+                        checked.tests.len(),
+                        report.passed_count(),
+                    )),
+                );
+                if let Err(e) = fs::write(out_path, format!("{payload}\n")) {
+                    eprintln!("failed writing SARIF to `{}`: {e}", out_path.display());
+                    process::exit(1);
+                }
+            }
+            if as_sarif {
+                let payload = render_sarif(
+                    &file_path,
+                    &[],
+                    Some((
+                        checked.records.len(),
+                        checked.fns.len(),
+                        checked.tests.len(),
+                        report.passed_count(),
+                    )),
+                );
+                println!("{payload}");
+            } else if as_smt2 {
                 print!("{}", emit_smt2_program(&checked, &report, &file_path.display().to_string()));
             } else if as_json {
                 println!("{{");

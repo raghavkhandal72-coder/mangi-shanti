@@ -15,6 +15,7 @@ import json
 import math
 import pathlib
 import sys
+import time
 from typing import Dict, List, Optional, Set, Tuple, Any
 
 # ---------------------------------------------------------------------------
@@ -2540,11 +2541,148 @@ def emit_smt2(prog: Dict[str, Any], fpath: pathlib.Path, goals: List[Tuple[str, 
     return "\n".join(lines) + "\n"
 
 
+SARIF_RULES = [
+    ("MS-SYNTAX", "SyntaxError", "Mangi Shanti lexical or parser error"),
+    ("MS-TYPE", "TypeCheckError", "Static type system mismatch"),
+    ("MS-CWE-125", "OutOfBoundsAccess", "CWE-125: Unproven slice or buffer bounds access"),
+    ("MS-CWE-190", "IntegerOverflow", "CWE-190: Arithmetic overflow or narrowing conversion"),
+    ("MS-CWE-191", "IntegerUnderflow", "CWE-191: Unsigned arithmetic underflow"),
+    ("MS-CWE-284", "CapabilityViolation", "CWE-284: Undeclared capability or @total/@never_panics violation"),
+    ("MS-CWE-369", "DivideByZero", "CWE-369: Unproven non-zero divisor or modulus"),
+    ("MS-CWE-401", "LinearResourceError", "CWE-401/415: Linear value leak, use-after-move, or branch asymmetry"),
+    ("MS-CWE-703", "ContractFailure", "CWE-703: Unproven precondition, postcondition, or invariant"),
+    ("MS-CWE-758", "UnboundedShift", "CWE-758: Bit-shift count may exceed bit-width"),
+    ("MS-CWE-835", "NonTermination", "CWE-835: Loop missing or non-decreasing termination measure"),
+]
+
+
+def classify_sarif_rule(stage: str, msg: str) -> str:
+    if stage == "syntax":
+        return "MS-SYNTAX"
+    m = msg.lower()
+    if "decreas" in m or "terminat" in m:
+        return "MS-CWE-835"
+    if stage == "capability" or "capabilit" in m or "not in caller" in m or "uses [" in m or "@total" in m or "@never_panics" in m:
+        return "MS-CWE-284"
+    if stage == "move" or "linear" in m or "not consumed" in m or "unconsumed" in m or "moved" in m:
+        return "MS-CWE-401"
+    if "underflow" in m or ("[-" in m and ("arith_bounds" in m or "- result" in m)):
+        return "MS-CWE-191"
+    if "in_bounds" in m or "index into" in m or "out of bounds" in m or "out-of-bounds" in m:
+        return "MS-CWE-125"
+    if "divisor" in m or "divide by zero" in m or "modulo by zero" in m:
+        return "MS-CWE-369"
+    if "shift" in m:
+        return "MS-CWE-758"
+    if "arith_bounds" in m or "cast" in m or "overflow" in m or "fits `" in m or "narrow" in m:
+        return "MS-CWE-190"
+    if stage == "proof":
+        return "MS-CWE-703"
+    return "MS-TYPE"
+
+
+def build_sarif_payload(
+    fpath: pathlib.Path,
+    findings: List[Dict[str, Any]],
+    summary: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    uri = str(fpath).replace("\\", "/")
+    if uri.startswith("./"):
+        uri = uri[2:]
+    invocation: Dict[str, Any] = {"executionSuccessful": len(findings) == 0}
+    if summary is not None:
+        invocation["properties"] = summary
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Mangi Shanti (`ms`) Formal Verifier",
+                        "semanticVersion": "0.1.0",
+                        "informationUri": "https://github.com/raghavkhandal72-coder/mangi-shanti",
+                        "rules": [
+                            {
+                                "id": rid,
+                                "name": rname,
+                                "shortDescription": {"text": desc},
+                                "defaultConfiguration": {"level": "error"},
+                            }
+                            for rid, rname, desc in SARIF_RULES
+                        ],
+                    }
+                },
+                "results": [
+                    {
+                        "ruleId": f["ruleId"],
+                        "level": "error",
+                        "message": {"text": f["message"]},
+                        "locations": [
+                            {
+                                "physicalLocation": {
+                                    "artifactLocation": {"uri": uri},
+                                    "region": {
+                                        "startLine": max(1, int(f["line"])),
+                                        "startColumn": max(1, int(f["col"])),
+                                    },
+                                }
+                            }
+                        ],
+                    }
+                    for f in findings
+                ],
+                "invocations": [invocation],
+            }
+        ],
+    }
+
+
+def run_bench_cli(files: List[str]) -> int:
+    print("Mangi Shanti (`ms bench`) - Reference Verifier Timing")
+    total_goals = 0
+    total_parse_ms = 0.0
+    total_check_ms = 0.0
+    total_prove_ms = 0.0
+    for raw in files:
+        fpath = pathlib.Path(raw)
+        src = fpath.read_text(encoding="utf-8")
+        t0 = time.perf_counter()
+        prog = Parser(tokenize(src)).parse_program()
+        parse_ms = (time.perf_counter() - t0) * 1000.0
+        t1 = time.perf_counter()
+        check_program(prog)
+        check_ms = (time.perf_counter() - t1) * 1000.0
+        t2 = time.perf_counter()
+        goals = verify_program(prog)
+        prove_ms = (time.perf_counter() - t2) * 1000.0
+        gcount = len(goals)
+        total_goals += gcount
+        total_parse_ms += parse_ms
+        total_check_ms += check_ms
+        total_prove_ms += prove_ms
+        print(
+            f"  [BENCH] {raw:<30} | goals={gcount:>3} | parse={parse_ms:>5.2f}ms | check={check_ms:>5.2f}ms | prove={prove_ms:>6.2f}ms | total={parse_ms + check_ms + prove_ms:>6.2f}ms"
+        )
+    grand = total_parse_ms + total_check_ms + total_prove_ms
+    gps = (total_goals / (grand / 1000.0)) if grand > 0 else 0.0
+    print(
+        f"TOTAL: {len(files)} file(s), {total_goals} proof goals in {grand:.2f}ms "
+        f"(parse={total_parse_ms:.2f}ms, check={total_check_ms:.2f}ms, prove={total_prove_ms:.2f}ms, {gps:.0f} goals/sec)"
+    )
+    return 0
+
+
 def main(argv: List[str]) -> int:
     if len(argv) < 3:
-        print("Usage: ms <check|prove|test|run|emit-rattle> <file.ms> [--json | --smt2] [--stdin TEXT] [--out DIR] [--name CRATE]")
+        print("Usage: ms <check|prove|test|run|emit-rattle|bench> <file.ms> [--json | --smt2 | --sarif] [--sarif-out PATH] [--stdin TEXT] [--out DIR] [--name CRATE]")
         return 2
-    cmd, fpath = argv[1], pathlib.Path(argv[2])
+    cmd = argv[1]
+    if cmd == "bench":
+        return run_bench_cli(argv[2:])
+    fpath = pathlib.Path(argv[2])
+    as_sarif = "--sarif" in argv
+    sarif_out = pathlib.Path(argv[argv.index("--sarif-out") + 1]) if "--sarif-out" in argv and argv.index("--sarif-out") + 1 < len(argv) else None
     src = fpath.read_text(encoding="utf-8")
     try:
         prog = Parser(tokenize(src)).parse_program()
@@ -2554,7 +2692,19 @@ def main(argv: List[str]) -> int:
             return 0
         goals = verify_program(prog)
         if cmd == "prove":
-            if "--smt2" in argv:
+            sarif_summary = {
+                "language": "Mangi Shanti (ms)",
+                "targetBackend": "Rattle/AnTT (x86_64-linux)",
+                "records": len(prog["records"]),
+                "functions": len(prog["fns"]),
+                "tests": len(prog["tests"]),
+                "dischargedGoals": len(goals),
+            }
+            if sarif_out is not None:
+                sarif_out.write_text(json.dumps(build_sarif_payload(fpath, [], sarif_summary), indent=2) + "\n", encoding="utf-8")
+            if as_sarif:
+                print(json.dumps(build_sarif_payload(fpath, [], sarif_summary), indent=2))
+            elif "--smt2" in argv:
                 print(emit_smt2(prog, fpath, goals), end="")
             elif "--json" in argv:
                 payload = {
@@ -2615,8 +2765,22 @@ def main(argv: List[str]) -> int:
             print(f"EMIT-RATTLE OK: wrote {cnt} files to {out_dir}")
             return 0
     except MsError as err:
+        if as_sarif or sarif_out is not None:
+            finding = {
+                "ruleId": classify_sarif_rule(err.stage, err.msg),
+                "line": err.span.line if err.span else 1,
+                "col": err.span.col if err.span else 1,
+                "message": err.msg,
+            }
+            payload_text = json.dumps(build_sarif_payload(fpath, [finding]), indent=2)
+            if sarif_out is not None:
+                sarif_out.write_text(payload_text + "\n", encoding="utf-8")
+            if as_sarif:
+                print(payload_text)
+            return 1
         print(str(err), file=sys.stderr)
         return 1
+    return 2
     return 2
 
 

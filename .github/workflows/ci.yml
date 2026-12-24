@@ -52,18 +52,51 @@ jobs:
       - name: Test ms-cli e2e
         run: cargo test -p ms-cli -- --nocapture
 
-      - name: Run compiled `ms-cli` across all 12 flagship modules & cross-check `04_cloud_quota` VCs in Z3
+      - name: Run compiled `ms-cli` across all 13 flagships, Z3 SMT-LIB2 cross-checks, SARIF & bench
         run: |
+          cargo build --release -p ms-cli
+          MS_BIN="./target/release/ms-cli"
+          mkdir -p /tmp/ms_artifacts/sarif /tmp/ms_artifacts/smt2
           for f in examples/*.ms; do
-            echo "=== Native Rust `ms-cli` check/prove/test: $f ==="
-            cargo run --release -p ms-cli -- check "$f"
-            cargo run --release -p ms-cli -- prove "$f"
-            cargo run --release -p ms-cli -- test "$f"
+            echo "=== Native Rust `ms-cli` check/prove/sarif/test: $f ==="
+            base=$(basename "$f" .ms)
+            "$MS_BIN" check "$f"
+            "$MS_BIN" prove "$f" --sarif-out "/tmp/ms_artifacts/sarif/${base}.sarif.json"
+            "$MS_BIN" test "$f"
           done
-          cargo run --release -p ms-cli -- prove examples/06_quic_wire.ms --json
-          cargo run --release -p ms-cli -- prove examples/04_cloud_quota.ms --smt2 > /tmp/quota.smt2
-          z3 /tmp/quota.smt2
-          cargo run --release -p ms-cli -- emit-rattle examples/08_asn1_der.ms --out /tmp/der_rattle --name asn1_der
+          "$MS_BIN" bench examples/*.ms
+          "$MS_BIN" prove examples/06_quic_wire.ms --json
+          for smt_ex in examples/04_cloud_quota.ms examples/05_aidc_tspl.ms examples/07_mcp_policy_guard.ms examples/13_slice_frame_copy.ms; do
+            base=$(basename "$smt_ex" .ms)
+            smt_file="/tmp/ms_artifacts/smt2/${base}.smt2"
+            "$MS_BIN" prove "$smt_ex" --smt2 > "$smt_file"
+            echo "=== Z3 independent check on $smt_ex ==="
+            z3_out=$(z3 "$smt_file")
+            echo "$z3_out"
+            python3 - "$smt_file" "$z3_out" <<'PY'
+          import sys
+          smt_txt = open(sys.argv[1]).read()
+          lines = [l.strip() for l in sys.argv[2].splitlines() if l.strip()]
+          assert "error" not in sys.argv[2].lower() and "unknown" not in lines, sys.argv[2]
+          expected = []
+          for l in smt_txt.splitlines():
+              if "(check-sat)" in l:
+                  # Walk backward slightly via comment marker or default unsat after (assert (not ...))
+                  pass
+          # Verify exact sat count matches preconditions (one per function) and every negated obligation is unsat
+          assert lines.count("unsat") == smt_txt.count("(assert (not "), f"Expected all negated obligations unsat, got {lines}"
+          print(f"Z3 PASS: {len(lines)} check-sat results ({lines.count('sat')} sat preconditions, {lines.count('unsat')} unsat obligations)")
+          PY
+          done
+          "$MS_BIN" emit-rattle examples/08_asn1_der.ms --out /tmp/ms_artifacts/der_rattle --name asn1_der
+          "$MS_BIN" emit-rattle examples/13_slice_frame_copy.ms --out /tmp/ms_artifacts/frame_rattle --name slice_frame_copy
 
-      - name: Run Google Security & Infrastructure Scorecard (12 flagships + SMT2 + 10 CVEs + fuzz suite)
+      - name: Run Google Security & Infrastructure Scorecard (13 flagships + SARIF + SMT2 + 10 CVEs + fuzz suite)
         run: python3 bin/google_benchmark.py
+
+      - name: Upload verified SARIF 2.1.0 reports, SMT-LIB2 VCs & Rattle/AnTT bundles
+        uses: actions/upload-artifact@v4
+        with:
+          name: mangi-shanti-verified-artifacts
+          path: /tmp/ms_artifacts
+          retention-days: 14

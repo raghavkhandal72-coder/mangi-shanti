@@ -9,20 +9,26 @@ cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --no-fail-fast
 
-echo "=== [2/4] Compiled `ms-cli` Flagship Proofs, Tests & SMT-LIB2 Export ==="
+echo "=== [2/4] Compiled `ms-cli` Flagship Proofs, SARIF, Bench, Tests & SMT-LIB2 Export ==="
 mkdir -p /tmp/ms_rattle_linux_verify
+cargo build --release -p ms-cli
+MS_BIN="./target/release/ms-cli"
 for f in examples/*.ms; do
     base="$(basename "$f" .ms)"
-    cargo run --release -p ms-cli -- check "$f"
-    cargo run --release -p ms-cli -- prove "$f"
-    cargo run --release -p ms-cli -- prove "$f" --smt2 > "/tmp/ms_rattle_linux_verify/${base}.smt2"
-    cargo run --release -p ms-cli -- test "$f"
-    cargo run --release -p ms-cli -- emit-rattle "$f" --out "/tmp/ms_rattle_linux_verify/${base}_rattle" --name "$base"
+    "$MS_BIN" check "$f"
+    "$MS_BIN" prove "$f" --sarif-out "/tmp/ms_rattle_linux_verify/${base}.sarif.json"
+    "$MS_BIN" prove "$f" --smt2 > "/tmp/ms_rattle_linux_verify/${base}.smt2"
+    "$MS_BIN" test "$f"
+    "$MS_BIN" emit-rattle "$f" --out "/tmp/ms_rattle_linux_verify/${base}_rattle" --name "$base"
 done
+"$MS_BIN" bench examples/*.ms
 
 if command -v z3 >/dev/null 2>&1; then
-    echo "=== [Optional Z3 Cross-Check] ==="
-    z3 /tmp/ms_rattle_linux_verify/04_cloud_quota.smt2
+    echo "=== [Optional Z3 Cross-Check across straight-line modules] ==="
+    for b in 04_cloud_quota 05_aidc_tspl 07_mcp_policy_guard 13_slice_frame_copy; do
+        echo "--- z3 ${b}.smt2 ---"
+        z3 "/tmp/ms_rattle_linux_verify/${b}.smt2"
+    done
 fi
 
 echo "=== [3/4] Full Python Parity & Adversarial Property Suite ==="
