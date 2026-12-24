@@ -14,12 +14,12 @@ mod tests {
     fn lowers_loops_slices_and_method_push_to_mir() {
         let src = r#"
             @total
-            fn collect_zeros(n: u8) -> buf
+            fn collect_zeros(n: u64) -> buf
                 requires { n <= 16 }
                 ensures { len(result) == n }
             {
                 let mut out: buf = buf_new();
-                let mut i: u8 = 0;
+                let mut i: u64 = 0;
                 while i < n
                     invariant { i <= n && len(out) == i }
                     decreases { n - i }
