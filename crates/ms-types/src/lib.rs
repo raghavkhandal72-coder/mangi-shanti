@@ -50,7 +50,7 @@ mod tests {
             }
         "#;
         let errs = check_program(&parse_program(bad_leak).unwrap()).unwrap_err();
-        assert!(errs.iter().any(|e| e.message.contains("not consumed")));
+        assert!(errs.iter().any(|e| e.message.contains("unconsumed")));
 
         let bad_cap = r#"
             fn noisy() uses [stdout] {

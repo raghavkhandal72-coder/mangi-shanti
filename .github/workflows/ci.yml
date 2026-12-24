@@ -32,7 +32,7 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Rust unit & end-to-end integration tests
-        run: cargo test --workspace
+        run: cargo test --workspace --no-fail-fast
 
       - name: Run compiled `ms-cli` across all 12 flagship modules & cross-check `04_cloud_quota` VCs in Z3
         run: |

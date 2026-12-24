@@ -7,7 +7,7 @@ cd "$ROOT_DIR"
 echo "=== [1/4] Rust Workspace Check, Strict Clippy & Native Test Suite ==="
 cargo check --workspace --all-targets
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --no-fail-fast
 
 echo "=== [2/4] Compiled `ms-cli` Flagship Proofs, Tests & SMT-LIB2 Export ==="
 mkdir -p /tmp/ms_rattle_linux_verify
