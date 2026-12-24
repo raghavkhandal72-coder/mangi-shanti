@@ -31,8 +31,26 @@ jobs:
           cargo check --workspace --all-targets
           cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run Rust unit & end-to-end integration tests
-        run: cargo test --workspace --no-fail-fast
+      - name: Test ms-syntax
+        run: cargo test -p ms-syntax
+
+      - name: Test ms-types
+        run: cargo test -p ms-types
+
+      - name: Test ms-mir
+        run: cargo test -p ms-mir
+
+      - name: Test ms-prover
+        run: cargo test -p ms-prover
+
+      - name: Test ms-vm
+        run: cargo test -p ms-vm
+
+      - name: Test ms-rattle
+        run: cargo test -p ms-rattle
+
+      - name: Test ms-cli e2e
+        run: cargo test -p ms-cli -- --nocapture
 
       - name: Run compiled `ms-cli` across all 12 flagship modules & cross-check `04_cloud_quota` VCs in Z3
         run: |
