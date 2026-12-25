@@ -52,49 +52,68 @@ jobs:
       - name: Test ms-cli e2e
         run: cargo test -p ms-cli -- --nocapture
 
-      - name: Run compiled `ms-cli` across all 16 flagships, GCC C99 UBSan tests, Z3 SMT2 & SARIF
+      - name: Run compiled `ms-cli` across all 16 flagships (check, prove, SARIF, test & bench)
         run: |
           cargo build --release -p ms-cli
           MS_BIN="./target/release/ms-cli"
           mkdir -p /tmp/ms_artifacts/sarif /tmp/ms_artifacts/smt2 /tmp/ms_artifacts/c99
           for f in examples/*.ms; do
-            echo "=== Native Rust `ms-cli` check/prove/sarif/test/emit-c: $f ==="
+            echo "=== Native Rust ms-cli: $f ==="
             base=$(basename "$f" .ms)
-            safe="ms_${base}"
             "$MS_BIN" check "$f"
             "$MS_BIN" prove "$f" --sarif-out "/tmp/ms_artifacts/sarif/${base}.sarif.json"
             "$MS_BIN" test "$f"
-            c_dir="/tmp/ms_artifacts/c99/${base}"
-            "$MS_BIN" emit-c "$f" --out "$c_dir" --name "$base"
-            gcc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=undefined "${c_dir}/${safe}.c" "${c_dir}/${safe}_test.c" -o "${c_dir}/${safe}_test"
-            "${c_dir}/${safe}_test"
+            "$MS_BIN" emit-c "$f" --out "/tmp/ms_artifacts/c99/${base}" --name "$base"
           done
           "$MS_BIN" bench examples/*.ms
-          "$MS_BIN" prove examples/06_quic_wire.ms --json
+          "$MS_BIN" prove examples/06_quic_wire.ms --json > /tmp/ms_artifacts/06_quic_wire.proof.json
+          "$MS_BIN" emit-rattle examples/08_asn1_der.ms --out /tmp/ms_artifacts/der_rattle --name asn1_der
+          "$MS_BIN" emit-rattle examples/13_slice_frame_copy.ms --out /tmp/ms_artifacts/frame_rattle --name slice_frame_copy
+
+      - name: Compile & execute all 16 emitted C99 modules (gcc -std=c99 -Wall -Wextra -Werror -fsanitize=undefined)
+        run: |
+          for f in examples/*.ms; do
+            base=$(basename "$f" .ms)
+            safe="ms_${base}"
+            c_dir="/tmp/ms_artifacts/c99/${base}"
+            echo "=== GCC C99 UBSan: ${safe} ==="
+            if ! gcc_err=$(gcc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=undefined "${c_dir}/${safe}.c" "${c_dir}/${safe}_test.c" -o "${c_dir}/${safe}_test" 2>&1); then
+              echo "$gcc_err"
+              first_err=$(printf '%s' "$gcc_err" | tr '\n' ' ' | cut -c1-400)
+              echo "::error title=GCC C99 failure on ${safe}::${first_err}"
+              exit 1
+            fi
+            if ! test_out=$("${c_dir}/${safe}_test" 2>&1); then
+              echo "$test_out"
+              first_err=$(printf '%s' "$test_out" | tr '\n' ' ' | cut -c1-400)
+              echo "::error title=C99 runtime failure on ${safe}::${first_err}"
+              exit 1
+            fi
+            echo "$test_out"
+          done
+
+      - name: Cross-check emitted SMT-LIB2 obligations in Z3 across 7 modules
+        run: |
+          MS_BIN="./target/release/ms-cli"
           for smt_ex in examples/04_cloud_quota.ms examples/05_aidc_tspl.ms examples/07_mcp_policy_guard.ms examples/13_slice_frame_copy.ms examples/14_lora_dataset_guard.ms examples/15_gmail_mime_header.ms examples/16_maps_geo_bounds.ms; do
             base=$(basename "$smt_ex" .ms)
             smt_file="/tmp/ms_artifacts/smt2/${base}.smt2"
             "$MS_BIN" prove "$smt_ex" --smt2 > "$smt_file"
             echo "=== Z3 independent check on $smt_ex ==="
-            z3_out=$(z3 "$smt_file")
+            z3_out=$(z3 "$smt_file" 2>&1 || true)
             echo "$z3_out"
-            python3 - "$smt_file" "$z3_out" <<'PY'
+            python3 - "$smt_ex" "$smt_file" "$z3_out" <<'PY'
           import sys
-          smt_txt = open(sys.argv[1]).read()
-          lines = [l.strip() for l in sys.argv[2].splitlines() if l.strip()]
-          assert "error" not in sys.argv[2].lower() and "unknown" not in lines, sys.argv[2]
-          expected = []
-          for l in smt_txt.splitlines():
-              if "(check-sat)" in l:
-                  # Walk backward slightly via comment marker or default unsat after (assert (not ...))
-                  pass
-          # Verify exact sat count matches preconditions (one per function) and every negated obligation is unsat
-          assert lines.count("unsat") == smt_txt.count("(assert (not "), f"Expected all negated obligations unsat, got {lines}"
-          print(f"Z3 PASS: {len(lines)} check-sat results ({lines.count('sat')} sat preconditions, {lines.count('unsat')} unsat obligations)")
+          name, smt_txt, z3_raw = sys.argv[1], open(sys.argv[2]).read(), sys.argv[3]
+          lines = [l.strip() for l in z3_raw.splitlines() if l.strip()]
+          exp_unsat = smt_txt.count("(assert (not ")
+          if "error" in z3_raw.lower() or "unknown" in lines or lines.count("unsat") != exp_unsat:
+              msg = f"Z3 check failed on {name}: expected {exp_unsat} unsat, got lines={lines}"
+              print(f"::error title=Z3 failure on {name}::{msg}")
+              raise SystemExit(1)
+          print(f"Z3 PASS ({name}): {len(lines)} check-sat ({lines.count('sat')} sat, {lines.count('unsat')} unsat)")
           PY
           done
-          "$MS_BIN" emit-rattle examples/08_asn1_der.ms --out /tmp/ms_artifacts/der_rattle --name asn1_der
-          "$MS_BIN" emit-rattle examples/13_slice_frame_copy.ms --out /tmp/ms_artifacts/frame_rattle --name slice_frame_copy
 
       - name: Run Google Security & Infrastructure Scorecard (16 flagships + SARIF + C99 + SMT2 + 10 CVEs + fuzz suite)
         run: python3 bin/google_benchmark.py
