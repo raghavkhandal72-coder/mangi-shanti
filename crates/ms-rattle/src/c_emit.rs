@@ -35,7 +35,7 @@ pub fn emit_c99_bundle(prog: &CheckedProgram, mod_name: &str) -> CBundle {
             }
             hdr.push_str("typedef struct {\n");
             for (fname, fty) in &rec.fields {
-                hdr.push_str(&format!("    {} {fname};\n", c_ty(fty)));
+                hdr.push_str(&format!("    {} {};\n", c_ty(fty), c_ident(fname)));
             }
             hdr.push_str(&format!("}} {};\n\n", rec.name));
         }
@@ -72,7 +72,7 @@ pub fn emit_c99_bundle(prog: &CheckedProgram, mod_name: &str) -> CBundle {
         }
         src.push_str(&format!("{} {{\n", fn_signature(f)));
         for p in &f.params {
-            src.push_str(&format!("    (void){};\n", p.name));
+            src.push_str(&format!("    (void){};\n", c_ident(&p.name)));
         }
         emit_c_block(&f.body, &mut src, 1, &mut env, prog, f.ret_ty != Ty::Unit, &mut tmp_id);
         src.push_str("}\n\n");
@@ -244,11 +244,25 @@ fn c_ast_ty(ty: &TypeExpr) -> String {
     }
 }
 
+fn c_ident(name: &str) -> String {
+    const C99_KEYWORDS: &[&str] = &[
+        "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
+        "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",
+        "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
+        "union", "unsigned", "void", "volatile", "while", "_Bool", "_Complex", "_Imaginary",
+    ];
+    if C99_KEYWORDS.contains(&name) {
+        format!("ms_kw_{name}")
+    } else {
+        name.to_string()
+    }
+}
+
 fn c_fn_name(name: &str) -> String {
     if name == "main" {
         "ms_entry_main".into()
     } else {
-        name.to_string()
+        c_ident(name)
     }
 }
 
@@ -258,7 +272,7 @@ fn fn_signature(f: &CheckedFn) -> String {
     } else {
         f.params
             .iter()
-            .map(|p| format!("{} {}", c_ty(&p.ty), p.name))
+            .map(|p| format!("{} {}", c_ty(&p.ty), c_ident(&p.name)))
             .collect()
     };
     format!("{} {}({})", c_ty(&f.ret_ty), c_fn_name(&f.name), params.join(", "))
@@ -423,9 +437,10 @@ fn emit_c_block(
                     })
                     .unwrap_or_else(|| infer_c_ty(value, env, prog));
                 let ty_str = ty.as_ref().map(c_ast_ty).unwrap_or_else(|| c_ty(&cty_ty));
+                let cname = c_ident(name);
                 env.insert(name.clone(), cty_ty);
-                out.push_str(&format!("{pad}{ty_str} {name} = {};\n", emit_c_expr(value, env, prog)));
-                out.push_str(&format!("{pad}(void){name};\n"));
+                out.push_str(&format!("{pad}{ty_str} {cname} = {};\n", emit_c_expr(value, env, prog)));
+                out.push_str(&format!("{pad}(void){cname};\n"));
             }
             Stmt::Unpack { record, fields, value, .. } => {
                 *tmp_id += 1;
@@ -434,19 +449,22 @@ fn emit_c_block(
                 if let Some(rec) = prog.records.get(record) {
                     for f in fields {
                         if let Some((_, ft)) = rec.fields.iter().find(|(k, _)| k == f) {
+                            let cf = c_ident(f);
                             env.insert(f.clone(), ft.clone());
-                            out.push_str(&format!("{pad}{} {f} = {tmp}.{f};\n{pad}(void){f};\n", c_ty(ft)));
+                            out.push_str(&format!("{pad}{} {cf} = {tmp}.{cf};\n{pad}(void){cf};\n", c_ty(ft)));
                         }
                     }
                 }
             }
             Stmt::Assign { target, op, value, .. } => {
                 let tgt = match target {
-                    AssignTarget::Var(v) => v.clone(),
-                    AssignTarget::Field(v, f) => format!("{v}.{f}"),
+                    AssignTarget::Var(v) => c_ident(v),
+                    AssignTarget::Field(v, f) => format!("{}.{}", c_ident(v), c_ident(f)),
                     AssignTarget::Index(v, idx) => match env.get(v) {
-                        Some(Ty::Buf) | Some(Ty::Array { .. }) => format!("{v}.data[{}]", emit_c_expr(idx, env, prog)),
-                        _ => format!("{v}.ptr[{}]", emit_c_expr(idx, env, prog)),
+                        Some(Ty::Buf) | Some(Ty::Array { .. }) => {
+                            format!("{}.data[{}]", c_ident(v), emit_c_expr(idx, env, prog))
+                        }
+                        _ => format!("{}.ptr[{}]", c_ident(v), emit_c_expr(idx, env, prog)),
                     },
                 };
                 let ops = match op {
@@ -567,7 +585,7 @@ fn emit_c_expr(e: &Expr, env: &HashMap<String, Ty>, prog: &CheckedProgram) -> St
             let items: Vec<String> = std::iter::repeat_n(format!("(uint8_t)({v})"), *count).collect();
             format!("(ms_arr_uint8_t_{count}_t){{ .data = {{ {} }} }}", items.join(", "))
         }
-        ExprKind::Ident(n) => n.clone(),
+        ExprKind::Ident(n) => c_ident(n),
         ExprKind::Borrow { expr } => {
             let inner_str = emit_c_expr(expr, env, prog);
             match infer_c_ty(expr, env, prog) {
@@ -640,7 +658,7 @@ fn emit_c_expr(e: &Expr, env: &HashMap<String, Ty>, prog: &CheckedProgram) -> St
                 _ => format!("({b_str}).ptr[{i_str}]"),
             }
         }
-        ExprKind::Field { base, field } => format!("({}).{field}", emit_c_expr(base, env, prog)),
+        ExprKind::Field { base, field } => format!("({}).{}", emit_c_expr(base, env, prog), c_ident(field)),
         ExprKind::Call { callee, args } => match callee.as_str() {
             "buf_new" => "ms_buf_new()".into(),
             "len" if args.len() == 1 => match infer_c_ty(&args[0], env, prog) {
@@ -677,7 +695,7 @@ fn emit_c_expr(e: &Expr, env: &HashMap<String, Ty>, prog: &CheckedProgram) -> St
         ExprKind::RecordLit { name, fields } => {
             let f: Vec<String> = fields
                 .iter()
-                .map(|(k, v)| format!(".{k} = {}", emit_c_expr(v, env, prog)))
+                .map(|(k, v)| format!(".{} = {}", c_ident(k), emit_c_expr(v, env, prog)))
                 .collect();
             format!("({name}){{ {} }}", f.join(", "))
         }

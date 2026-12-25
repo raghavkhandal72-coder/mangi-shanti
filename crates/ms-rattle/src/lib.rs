@@ -70,5 +70,12 @@ mod tests {
         assert!(c_bundle.files.contains_key("Makefile"));
         assert!(c_bundle.files["inc_demo.c"].contains("uint8_t inc(uint8_t x)"));
         assert!(c_bundle.files["inc_demo_test.c"].contains("MS_CHECK"));
+
+        let kw_src = r#"
+            @total @never_panics
+            pub fn f(short: u64) -> u64 { short + 1 }
+        "#;
+        let kw_bundle = emit_c99_bundle(&check_program(&parse_program(kw_src).unwrap()).unwrap(), "kw_mod");
+        assert!(kw_bundle.files["kw_mod.c"].contains("ms_kw_short"));
     }
 }

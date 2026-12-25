@@ -2373,8 +2373,20 @@ def _c_ty(ty: Any) -> str:
     return {"bytes": "ms_bytes_t", "buf": "ms_buf_t"}.get(str(ty), _C_SCALARS.get(str(ty), str(ty)))
 
 
+_C99_KW = {
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
+    "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",
+    "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef",
+    "union", "unsigned", "void", "volatile", "while", "_Bool", "_Complex", "_Imaginary",
+}
+
+
+def _c_ident(name: str) -> str:
+    return f"ms_kw_{name}" if name in _C99_KW else name
+
+
 def _c_fn_name(name: str) -> str:
-    return "ms_entry_main" if name == "main" else name
+    return "ms_entry_main" if name == "main" else _c_ident(name)
 
 
 _C_PRELUDE = """#ifndef MS_BUF_CAP
@@ -2475,7 +2487,7 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
             v, cnt = cex(e[2], env), int(e[3])
             return f"(ms_arr_uint8_t_{cnt}_t){{ .data = {{ " + ", ".join([f"(uint8_t)({v})"] * cnt) + " } }"
         if k == "var":
-            return e[2]
+            return _c_ident(e[2])
         if k == "old":
             return cex(e[2], env)
         if k == "unary":
@@ -2495,9 +2507,9 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
             b_s, i_s = cex(e[2], env), cex(e[3], env)
             return f"({b_s}).data[{i_s}]" if (bt == "buf" or (isinstance(bt, tuple) and bt[0] == "array")) else f"({b_s}).ptr[{i_s}]"
         if k == "field":
-            return f"({cex(e[2], env)}).{e[3]}"
+            return f"({cex(e[2], env)}).{_c_ident(e[3])}"
         if k == "record_lit":
-            return f"({e[2]}){{ " + ", ".join(f".{fn} = {cex(fv, env)}" for fn, fv in e[3]) + " }"
+            return f"({e[2]}){{ " + ", ".join(f".{_c_ident(fn)} = {cex(fv, env)}" for fn, fv in e[3]) + " }"
         if k == "method":
             recv, m, args = cex(e[2], env), e[3], e[4]
             if m == "push" and len(args) == 1:
@@ -2547,8 +2559,9 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
             if sk == "let":
                 _, nm, _, ty, val, _ = s
                 inferred = ty if ty is not None else infer_c(val, env)
+                cnm = _c_ident(nm)
                 env[nm] = inferred
-                out.append(f"{pad}{_c_ty(inferred)} {nm} = {cex(val, env)};\n{pad}(void){nm};")
+                out.append(f"{pad}{_c_ty(inferred)} {cnm} = {cex(val, env)};\n{pad}(void){cnm};")
             elif sk == "unpack":
                 _, rec, flds, val, _ = s
                 tmp_box[0] += 1
@@ -2557,17 +2570,18 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
                 fmap = dict(recs[rec]["fields"])
                 for fnm in flds:
                     ft = fmap.get(fnm, "u64")
+                    cf = _c_ident(fnm)
                     env[fnm] = ft
-                    out.append(f"{pad}{_c_ty(ft)} {fnm} = {tn}.{fnm};\n{pad}(void){fnm};")
+                    out.append(f"{pad}{_c_ty(ft)} {cf} = {tn}.{cf};\n{pad}(void){cf};")
             elif sk == "assign":
                 _, tgt, op, val, _ = s
                 if tgt[0] == "var":
-                    ts = tgt[1]
+                    ts = _c_ident(tgt[1])
                 elif tgt[0] == "field":
-                    ts = f"{tgt[1]}.{tgt[2]}"
+                    ts = f"{_c_ident(tgt[1])}.{_c_ident(tgt[2])}"
                 else:
                     bt = env.get(tgt[1], "u64")
-                    ts = f"{tgt[1]}.data[{cex(tgt[2], env)}]" if (bt == "buf" or (isinstance(bt, tuple) and bt[0] == "array")) else f"{tgt[1]}.ptr[{cex(tgt[2], env)}]"
+                    ts = f"{_c_ident(tgt[1])}.data[{cex(tgt[2], env)}]" if (bt == "buf" or (isinstance(bt, tuple) and bt[0] == "array")) else f"{_c_ident(tgt[1])}.ptr[{cex(tgt[2], env)}]"
                 out.append(f"{pad}{ts} {op} {cex(val, env)};")
             elif sk == "if":
                 out.append(f"{pad}if ({cex(s[1], env)}) {{")
@@ -2593,7 +2607,7 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
             out.append(f"{pad}return {cex(blk['tail'], env)};" if ret_val else f"{pad}{cex(blk['tail'], env)};")
 
     def sig(f):
-        ps = ", ".join(f"{_c_ty(pt)} {pn}" for pn, _, pt in f["params"]) or "void"
+        ps = ", ".join(f"{_c_ty(pt)} {_c_ident(pn)}" for pn, _, pt in f["params"]) or "void"
         return f"{_c_ty(f['ret_ty'])} {_c_fn_name(f['name'])}({ps})"
 
     guard = f"MS_GENERATED_{safe_mod.upper()}_H"
@@ -2607,7 +2621,7 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
             hdr.append("/* @linear resource conserved at compile time */")
         hdr.append("typedef struct {")
         for fnm, fty in r["fields"]:
-            hdr.append(f"    {_c_ty(fty)} {fnm};")
+            hdr.append(f"    {_c_ty(fty)} {_c_ident(fnm)};")
         hdr.append(f"}} {r['name']};\n")
     for f in prog["fns"]:
         hdr.append(f"{sig(f)};")
@@ -2630,7 +2644,7 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
             src.append("/* @never_panics */")
         src.append(f"{sig(f)} {{")
         for pn, _, _ in f["params"]:
-            src.append(f"    (void){pn};")
+            src.append(f"    (void){_c_ident(pn)};")
         cblk(f["body"], src, 1, env, f["ret_ty"] != "()", False)
         src.extend(["}", ""])
     (out_dir / f"{safe_mod}.c").write_text("\n".join(src), encoding="utf-8")
