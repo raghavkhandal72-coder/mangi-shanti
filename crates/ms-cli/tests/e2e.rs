@@ -43,6 +43,7 @@ fn verifies_and_runs_all_flagship_examples() {
         "examples/11_merkle_audit.ms",
         "examples/12_elf_phdr_bounds.ms",
         "examples/13_slice_frame_copy.ms",
+        "examples/14_lora_dataset_guard.ms",
     ] {
         run_example(rel);
     }

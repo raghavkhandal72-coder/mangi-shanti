@@ -40,6 +40,7 @@ FLAGSHIPS = [
     ("11_merkle_audit.ms", "Google CT / Trillian RFC 6962 Merkle Audit Verifier"),
     ("12_elf_phdr_bounds.ms", "Android / gVisor ELF64 PT_LOAD Sandbox Loader Guard"),
     ("13_slice_frame_copy.ms", "Envoy / Chrome WebSocket Bounded Frame Slicer & XOR Unmasker"),
+    ("14_lora_dataset_guard.ms", "Jugnu / LLM Dataset Sanitizer & Linear Batch Quota Guard"),
 ]
 
 EXPECTED_SARIF_RULES = {
@@ -251,6 +252,17 @@ def run_adversarial_vm_suite() -> int:
         masked, _, _, _ = ms_mod.run_vm(p_frame, "xor_mask_frame", args=[msg, key])
         unmasked, _, _, _ = ms_mod.run_vm(p_frame, "xor_mask_frame", args=[masked, key])
         assert bytes(unmasked) == msg
+        cases += 1
+
+    p_guard = parse_and_verify("14_lora_dataset_guard.ms")
+    for raw in [b"", b"short", b"- bullet", b"# h1", b"* star", b"`code", b"clean\x00nul", b"bad\x1b[31mmsg!!"]:
+        ok, _, _, _ = ms_mod.run_vm(p_guard, "is_valid_training_sample", args=[raw])
+        assert not ok, f"Unsafe sample accepted: {raw!r}"
+        cases += 1
+    for _ in range(60):
+        txt = bytes(rng.choice(list(range(32, 127)) + [0, 27, 9]) for _ in range(rng.randint(12, 80)))
+        san, _, _, _ = ms_mod.run_vm(p_guard, "sanitize_training_line", args=[txt, 40])
+        assert len(san) <= 40 and all((32 <= b <= 126) or b in (9, 10) for b in san)
         cases += 1
 
     return cases

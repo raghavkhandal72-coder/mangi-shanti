@@ -52,7 +52,7 @@ jobs:
       - name: Test ms-cli e2e
         run: cargo test -p ms-cli -- --nocapture
 
-      - name: Run compiled `ms-cli` across all 13 flagships, Z3 SMT-LIB2 cross-checks, SARIF & bench
+      - name: Run compiled `ms-cli` across all 14 flagships, Z3 SMT-LIB2 cross-checks, SARIF & bench
         run: |
           cargo build --release -p ms-cli
           MS_BIN="./target/release/ms-cli"
@@ -66,7 +66,7 @@ jobs:
           done
           "$MS_BIN" bench examples/*.ms
           "$MS_BIN" prove examples/06_quic_wire.ms --json
-          for smt_ex in examples/04_cloud_quota.ms examples/05_aidc_tspl.ms examples/07_mcp_policy_guard.ms examples/13_slice_frame_copy.ms; do
+          for smt_ex in examples/04_cloud_quota.ms examples/05_aidc_tspl.ms examples/07_mcp_policy_guard.ms examples/13_slice_frame_copy.ms examples/14_lora_dataset_guard.ms; do
             base=$(basename "$smt_ex" .ms)
             smt_file="/tmp/ms_artifacts/smt2/${base}.smt2"
             "$MS_BIN" prove "$smt_ex" --smt2 > "$smt_file"
@@ -91,7 +91,7 @@ jobs:
           "$MS_BIN" emit-rattle examples/08_asn1_der.ms --out /tmp/ms_artifacts/der_rattle --name asn1_der
           "$MS_BIN" emit-rattle examples/13_slice_frame_copy.ms --out /tmp/ms_artifacts/frame_rattle --name slice_frame_copy
 
-      - name: Run Google Security & Infrastructure Scorecard (13 flagships + SARIF + SMT2 + 10 CVEs + fuzz suite)
+      - name: Run Google Security & Infrastructure Scorecard (14 flagships + SARIF + SMT2 + 10 CVEs + fuzz suite)
         run: python3 bin/google_benchmark.py
 
       - name: Upload verified SARIF 2.1.0 reports, SMT-LIB2 VCs & Rattle/AnTT bundles

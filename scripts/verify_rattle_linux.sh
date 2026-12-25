@@ -25,7 +25,7 @@ done
 
 if command -v z3 >/dev/null 2>&1; then
     echo "=== [Optional Z3 Cross-Check across straight-line modules] ==="
-    for b in 04_cloud_quota 05_aidc_tspl 07_mcp_policy_guard 13_slice_frame_copy; do
+    for b in 04_cloud_quota 05_aidc_tspl 07_mcp_policy_guard 13_slice_frame_copy 14_lora_dataset_guard; do
         echo "--- z3 ${b}.smt2 ---"
         z3 "/tmp/ms_rattle_linux_verify/${b}.smt2"
     done

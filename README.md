@@ -32,6 +32,7 @@
 11. [**`examples/11_merkle_audit.ms`**](examples/11_merkle_audit.ms) — *Google CT / Trillian RFC 6962 Merkle Audit Verifier*: Bounded 30-level CT inclusion proof index & 64-bit hash folding (`pos == used * 8 <= len(proof_bytes)`).
 12. [**`examples/12_elf_phdr_bounds.ms`**](examples/12_elf_phdr_bounds.ms) — *Android / gVisor ELF64 `PT_LOAD` Sandbox Loader Guard*: Statically blocks 64-bit segment wrap, `filesz > memsz`, div-by-zero `p_align == 0`, and kernel-space VA wrap.
 13. [**`examples/13_slice_frame_copy.ms`**](examples/13_slice_frame_copy.ms) — *Envoy / Chrome WebSocket Bounded Frame Slicer & XOR Unmasker*: Proves zero Heartbleed-style over-read (`offset + 2 + payload_len <= len(wire)`) and RFC 6455 `mask_key[i % 4]` bounds (`52` proof goals).
+14. [**`examples/14_lora_dataset_guard.ms`**](examples/14_lora_dataset_guard.ms) — *Jugnu / AI Training Data Sanitizer & Linear Quota*: Proves `linear record BatchQuota` conservation (`accepted + rejected == processed <= max_total`), strips ANSI/NUL poison, and caps training sample lengths (`27` proof goals).
 
 ## Google Security & Infra Showcase Docs
 
@@ -42,7 +43,7 @@
 
 ## Running Right Now
 
-### One-Command Google Benchmark, SARIF & CVE Gate (13 Flagships + 10 CVEs + 1,127 Fuzz/Diff Cases)
+### One-Command Google Benchmark, SARIF & CVE Gate (14 Flagships + 10 CVEs + 1,195 Fuzz/Diff Cases)
 
 ```powershell
 E:\mangi_shanti\google_showcase.bat
