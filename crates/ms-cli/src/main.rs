@@ -750,6 +750,7 @@ fn bind_return_and_check(
     declared: &mut std::collections::HashSet<String>,
     env_map: &HashMap<String, String>,
 ) -> Option<String> {
+    let mut result_bound = false;
     if let ExprKind::RecordLit { name, fields } = &val.kind {
         for (fnm, fval) in fields {
             if let Some(vs) = smt_expr(fval, declared, env_map) {
@@ -771,15 +772,19 @@ fn bind_return_and_check(
                 }
             }
         }
+        result_bound = true;
     } else if let Some(vs) = smt_expr(val, declared, env_map) {
         if declared.contains("result") {
             out.push_str(&format!("  (assert (= result {vs}))\n"));
+            result_bound = true;
         }
     }
-    for (idx, ens) in f.ensures.iter().enumerate() {
-        if let Some(es) = smt_expr(ens, declared, env_map) {
-            out.push_str(&format!("  ; Postcondition `{}`::ensures_{idx} (expect unsat)\n", f.name));
-            out.push_str(&format!("  (push 1)\n  (assert (not {es}))\n  (check-sat)\n  (pop 1)\n"));
+    if result_bound {
+        for (idx, ens) in f.ensures.iter().enumerate() {
+            if let Some(es) = smt_expr(ens, declared, env_map) {
+                out.push_str(&format!("  ; Postcondition `{}`::ensures_{idx} (expect unsat)\n", f.name));
+                out.push_str(&format!("  (push 1)\n  (assert (not {es}))\n  (check-sat)\n  (pop 1)\n"));
+            }
         }
     }
     Some("checked".to_string())

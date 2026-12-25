@@ -27,7 +27,7 @@ Run everything cleanly in one command:
 E:\mangi_shanti\google_showcase.bat
 ```
 
-### Verified Flagship Matrix (16/16 Verified · 540 Static Proof Goals · 77 SMT2 VCs · 17 `@test`s · 3,167 VM Steps)
+### Verified Flagship Matrix (16/16 Verified · 540 Static Proof Goals · 76 SMT2 VCs · 17 `@test`s · 3,167 VM Steps)
 
 | Module | Google Target Domain | Static Proof Goals | `@test` Execution | Proven Properties |
 | :--- | :--- | :---: | :---: | :--- |
@@ -84,7 +84,7 @@ E:\mangi_shanti\ms.bat bench examples\01_varint_wire.ms examples\13_slice_frame_
 ```powershell
 E:\mangi_shanti\ms.bat prove examples\04_cloud_quota.ms --smt2
 ```
-Emits standard `(set-logic QF_NIA)` preconditions and negated postcondition/record-invariant `(check-sat)` obligations (77 total `check-sat` queries across the suite; Z3 cross-checked in CI across `04_cloud_quota.ms`, `05_aidc_tspl.ms`, `07_mcp_policy_guard.ms`, `13_slice_frame_copy.ms`, `14_lora_dataset_guard.ms`, `15_gmail_mime_header.ms`, and `16_maps_geo_bounds.ms`).
+Emits standard `(set-logic QF_NIA)` preconditions and negated postcondition/record-invariant `(check-sat)` obligations (76 total `check-sat` queries across the suite; Z3 cross-checked in CI across `04_cloud_quota.ms`, `05_aidc_tspl.ms`, `07_mcp_policy_guard.ms`, `13_slice_frame_copy.ms`, `14_lora_dataset_guard.ms`, `15_gmail_mime_header.ms`, and `16_maps_geo_bounds.ms`).
 
 ### Zero-Dependency Native C99 Backend (`emit-c`)
 ```powershell

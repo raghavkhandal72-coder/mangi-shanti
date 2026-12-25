@@ -584,28 +584,52 @@ fn emit_c_expr(e: &Expr, env: &HashMap<String, Ty>, prog: &CheckedProgram) -> St
             if *op == BinOp::Implies {
                 return format!("(!({}) || ({}))", emit_c_expr(left, env, prog), emit_c_expr(right, env, prog));
             }
-            let s = match op {
-                BinOp::Add => "+",
-                BinOp::Sub => "-",
-                BinOp::Mul => "*",
-                BinOp::Div => "/",
-                BinOp::Rem => "%",
-                BinOp::BitAnd => "&",
-                BinOp::BitOr => "|",
-                BinOp::BitXor => "^",
-                BinOp::Shl => "<<",
-                BinOp::Shr => ">>",
-                BinOp::Eq => "==",
-                BinOp::Ne => "!=",
-                BinOp::Lt => "<",
-                BinOp::Le => "<=",
-                BinOp::Gt => ">",
-                BinOp::Ge => ">=",
-                BinOp::And => "&&",
-                BinOp::Or => "||",
-                BinOp::Implies => "||",
-            };
-            format!("({} {s} {})", emit_c_expr(left, env, prog), emit_c_expr(right, env, prog))
+            let l_expr = emit_c_expr(left, env, prog);
+            let r_expr = emit_c_expr(right, env, prog);
+            let lt = infer_c_ty(left, env, prog);
+            let rt = infer_c_ty(right, env, prog);
+            match op {
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    let s = match op {
+                        BinOp::Eq => "==",
+                        BinOp::Ne => "!=",
+                        BinOp::Lt => "<",
+                        BinOp::Le => "<=",
+                        BinOp::Gt => ">",
+                        _ => ">=",
+                    };
+                    if lt == Ty::I64 || rt == Ty::I64 {
+                        format!("(((int64_t)({l_expr})) {s} ((int64_t)({r_expr})))")
+                    } else if lt == Ty::Bool && rt == Ty::Bool {
+                        format!("(({l_expr}) {s} ({r_expr}))")
+                    } else {
+                        format!("(((uint64_t)({l_expr})) {s} ((uint64_t)({r_expr})))")
+                    }
+                }
+                BinOp::Shl | BinOp::Shr | BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                    let s = match op {
+                        BinOp::Shl => "<<",
+                        BinOp::Shr => ">>",
+                        BinOp::BitAnd => "&",
+                        BinOp::BitOr => "|",
+                        _ => "^",
+                    };
+                    format!("(((uint64_t)({l_expr})) {s} ((uint64_t)({r_expr})))")
+                }
+                _ => {
+                    let s = match op {
+                        BinOp::Add => "+",
+                        BinOp::Sub => "-",
+                        BinOp::Mul => "*",
+                        BinOp::Div => "/",
+                        BinOp::Rem => "%",
+                        BinOp::And => "&&",
+                        BinOp::Or => "||",
+                        _ => "+",
+                    };
+                    format!("({l_expr} {s} {r_expr})")
+                }
+            }
         }
         ExprKind::Cast { expr, ty } => format!("(({})({}))", c_ast_ty(ty), emit_c_expr(expr, env, prog)),
         ExprKind::Index { base, index } => {

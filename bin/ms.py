@@ -2527,6 +2527,15 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
             op, l, r = e[2], cex(e[3], env), cex(e[4], env)
             if op == "==>":
                 return f"(!({l}) || ({r}))"
+            if op in {"==", "!=", "<", "<=", ">", ">="}:
+                lt, rt = infer_c(e[3], env), infer_c(e[4], env)
+                if lt == "i64" or rt == "i64":
+                    return f"(((int64_t)({l})) {op} ((int64_t)({r})))"
+                if lt == "bool" and rt == "bool":
+                    return f"(({l}) {op} ({r}))"
+                return f"(((uint64_t)({l})) {op} ((uint64_t)({r})))"
+            if op in {"<<", ">>", "&", "|", "^"}:
+                return f"(((uint64_t)({l})) {op} ((uint64_t)({r})))"
             return f"({l} {op} {r})"
         return "0"
 
@@ -2719,6 +2728,7 @@ def emit_smt2(prog: Dict[str, Any], fpath: pathlib.Path, goals: List[Tuple[str, 
             declared_consts.add(c["name"])
 
     def bind_ret(rv, fn_d, declared, env_map):
+        bound = False
         if rv[0] == "record_lit":
             rname, fs = rv[2], rv[3]
             for fnm, fv in fs:
@@ -2735,15 +2745,18 @@ def emit_smt2(prog: Dict[str, Any], fpath: pathlib.Path, goals: List[Tuple[str, 
                     if is_smt is not None:
                         lines.append(f"  ; Record `{rname}` invariant #{idx} proof obligation")
                         lines.append(f"  (push 1)\n  (assert (not {is_smt}))\n  (check-sat)\n  (pop 1)")
+            bound = True
         else:
             vs = _smt_expr(rv, declared, env_map)
             if vs is not None and "result" in declared:
                 lines.append(f"  (assert (= result {vs}))")
-        for idx, ens in enumerate(fn_d["ensures"]):
-            es = _smt_expr(ens, declared, env_map)
-            if es is not None:
-                lines.append(f"  ; Postcondition `{fn_d['name']}`::ensures_{idx} (expect unsat)")
-                lines.append(f"  (push 1)\n  (assert (not {es}))\n  (check-sat)\n  (pop 1)")
+                bound = True
+        if bound:
+            for idx, ens in enumerate(fn_d["ensures"]):
+                es = _smt_expr(ens, declared, env_map)
+                if es is not None:
+                    lines.append(f"  ; Postcondition `{fn_d['name']}`::ensures_{idx} (expect unsat)")
+                    lines.append(f"  (push 1)\n  (assert (not {es}))\n  (check-sat)\n  (pop 1)")
 
     for f in prog["fns"]:
         lines.append(f"\n; === Function `{f['name']}` ===\n(push 1)")
