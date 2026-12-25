@@ -2352,6 +2352,297 @@ def emit_rattle_files(prog: Dict[str, Any], crate_name: str, out_dir: pathlib.Pa
     return 5
 
 
+def _c_san(raw: str) -> str:
+    out = []
+    for i, ch in enumerate(raw):
+        if i == 0 and ch.isdigit():
+            out.append("ms_")
+        out.append(ch if (ch.isalnum() or ch == "_") else "_")
+    return "".join(out) or "mangi_mod"
+
+
+_C_SCALARS = {
+    "()": "void", "u8": "uint8_t", "u16": "uint16_t", "u32": "uint32_t",
+    "u64": "uint64_t", "i64": "int64_t", "bool": "bool",
+}
+
+
+def _c_ty(ty: Any) -> str:
+    if isinstance(ty, tuple) and ty[0] == "array":
+        return f"ms_arr_{_C_SCALARS.get(str(ty[1]), 'uint64_t')}_{ty[2]}_t"
+    return {"bytes": "ms_bytes_t", "buf": "ms_buf_t"}.get(str(ty), _C_SCALARS.get(str(ty), str(ty)))
+
+
+def _c_fn_name(name: str) -> str:
+    return "ms_entry_main" if name == "main" else name
+
+
+_C_PRELUDE = """#ifndef MS_BUF_CAP
+#define MS_BUF_CAP 8192u
+#endif
+typedef struct { const uint8_t* ptr; size_t len; } ms_bytes_t;
+typedef struct { uint8_t data[MS_BUF_CAP]; size_t len; } ms_buf_t;
+static inline ms_bytes_t ms_bytes_empty(void) { ms_bytes_t b; b.ptr = NULL; b.len = 0; return b; }
+static inline ms_bytes_t ms_bytes_from_ptr(const uint8_t* p, size_t n) { ms_bytes_t b; b.ptr = p; b.len = n; return b; }
+static inline ms_buf_t ms_buf_new(void) { ms_buf_t b; b.len = 0; return b; }
+static inline void ms_buf_push(ms_buf_t* b, uint8_t v) { if (b->len < MS_BUF_CAP) { b->data[b->len++] = v; } }
+static inline ms_bytes_t ms_buf_as_bytes(const ms_buf_t* b) { ms_bytes_t r; r.ptr = b->data; r.len = b->len; return r; }
+static inline ms_buf_t ms_stdin_bytes(void) { return ms_buf_new(); }
+static inline void ms_stdout_write(ms_bytes_t b) { if (b.ptr && b.len > 0) { (void)fwrite(b.ptr, 1, b.len, stdout); } }
+static inline void ms_stdout_write_byte(uint8_t b) { (void)putchar((int)b); }
+static inline void ms_audit_event(uint64_t code, uint64_t val) { (void)code; (void)val; }
+static inline uint64_t ms_clock_ms(void) { return 0; }
+"""
+
+
+def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> int:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    safe_mod = _c_san(mod_name)
+    recs = {r["name"]: r for r in prog["records"]}
+    fns = {f["name"]: f for f in prog["fns"]}
+
+    arr_specs: Set[Tuple[str, int]] = set()
+    def visit_ty_c(ty):
+        if isinstance(ty, tuple) and ty[0] == "array":
+            arr_specs.add((_C_SCALARS.get(str(ty[1]), "uint64_t"), int(ty[2])))
+    def walk_blk_c(blk):
+        for s in blk["stmts"]:
+            if s[0] == "let" and s[3] is not None:
+                visit_ty_c(s[3])
+            elif s[0] == "if":
+                walk_blk_c(s[2])
+                if s[3] is not None:
+                    walk_blk_c(s[3])
+            elif s[0] == "while":
+                walk_blk_c(s[4])
+    for r in prog["records"]:
+        for _, fty in r["fields"]:
+            visit_ty_c(fty)
+    for f in prog["fns"]:
+        for _, _, pt in f["params"]:
+            visit_ty_c(pt)
+        visit_ty_c(f["ret_ty"])
+        walk_blk_c(f["body"])
+    for t in prog["tests"]:
+        walk_blk_c(t["body"])
+
+    def infer_c(e, env):
+        k = e[0]
+        if k == "var":
+            return env.get(e[2], "u64")
+        if k == "bool":
+            return "bool"
+        if k == "bytes" or (k == "unary" and e[2] == "&"):
+            return "bytes"
+        if k == "call":
+            if e[2] == "buf_new":
+                return "buf"
+            if e[2] == "len":
+                return "u64"
+            if e[2] in fns:
+                return fns[e[2]]["ret_ty"]
+        if k == "record_lit":
+            return e[2]
+        if k == "array":
+            return ("array", "u8", len(e[2]))
+        if k == "array_rep":
+            return ("array", "u8", int(e[3]))
+        if k == "cast":
+            return e[3]
+        if k == "field":
+            bt = infer_c(e[2], env)
+            if bt in recs:
+                for fnm, fty in recs[bt]["fields"]:
+                    if fnm == e[3]:
+                        return fty
+        return "u64"
+
+    def cex(e, env):
+        k = e[0]
+        if k == "int":
+            return f"((int64_t)({e[2]}LL))" if e[2] < 0 else f"((uint64_t){e[2]}ULL)"
+        if k == "bool":
+            return "true" if e[2] else "false"
+        if k == "bytes":
+            bs = e[2]
+            if not bs:
+                return "ms_bytes_empty()"
+            return "ms_bytes_from_ptr((const uint8_t[]){" + ", ".join(f"0x{b:02x}u" for b in bs) + f"}}, {len(bs)}u)"
+        if k == "array":
+            els = e[2]
+            return f"(ms_arr_uint8_t_{len(els)}_t){{ .data = {{ " + ", ".join(f"(uint8_t)({cex(x, env)})" for x in els) + " } }"
+        if k == "array_rep":
+            v, cnt = cex(e[2], env), int(e[3])
+            return f"(ms_arr_uint8_t_{cnt}_t){{ .data = {{ " + ", ".join([f"(uint8_t)({v})"] * cnt) + " } }"
+        if k == "var":
+            return e[2]
+        if k == "old":
+            return cex(e[2], env)
+        if k == "unary":
+            if e[2] == "&":
+                bt = infer_c(e[3], env)
+                inner_s = cex(e[3], env)
+                if isinstance(bt, tuple) and bt[0] == "array":
+                    return f"ms_bytes_from_ptr(({inner_s}).data, {bt[2]}u)"
+                return f"ms_buf_as_bytes(&({inner_s}))"
+            if e[2] == "!":
+                return f"(!({cex(e[3], env)}))"
+            return f"(-((int64_t)({cex(e[3], env)})))"
+        if k == "cast":
+            return f"(({_c_ty(e[3])})({cex(e[2], env)}))"
+        if k == "index":
+            bt = infer_c(e[2], env)
+            b_s, i_s = cex(e[2], env), cex(e[3], env)
+            return f"({b_s}).data[{i_s}]" if (bt == "buf" or (isinstance(bt, tuple) and bt[0] == "array")) else f"({b_s}).ptr[{i_s}]"
+        if k == "field":
+            return f"({cex(e[2], env)}).{e[3]}"
+        if k == "record_lit":
+            return f"({e[2]}){{ " + ", ".join(f".{fn} = {cex(fv, env)}" for fn, fv in e[3]) + " }"
+        if k == "method":
+            recv, m, args = cex(e[2], env), e[3], e[4]
+            if m == "push" and len(args) == 1:
+                return f"ms_buf_push(&({recv}), (uint8_t)({cex(args[0], env)}))"
+            if m == "len":
+                return f"((uint64_t)({recv}).len)"
+            return f"{m}({recv}" + ("".join(f", {cex(a, env)}" for a in args)) + ")"
+        if k == "call":
+            c, args = e[2], e[3]
+            if c == "buf_new":
+                return "ms_buf_new()"
+            if c == "len" and len(args) == 1:
+                at = infer_c(args[0], env)
+                return f"((uint64_t){at[2]}ULL)" if (isinstance(at, tuple) and at[0] == "array") else f"((uint64_t)(({cex(args[0], env)})).len)"
+            if c == "stdin_bytes":
+                return "ms_stdin_bytes()"
+            if c == "stdout_write" and len(args) == 1:
+                return f"ms_stdout_write({cex(args[0], env)})"
+            if c == "stdout_write_byte" and len(args) == 1:
+                return f"ms_stdout_write_byte((uint8_t)({cex(args[0], env)}))"
+            if c == "audit_event" and len(args) == 2:
+                return f"ms_audit_event({cex(args[0], env)}, {cex(args[1], env)})"
+            if c == "clock_ms":
+                return "ms_clock_ms()"
+            return f"{_c_fn_name(c)}(" + ", ".join(cex(a, env) for a in args) + ")"
+        if k == "binop":
+            op, l, r = e[2], cex(e[3], env), cex(e[4], env)
+            if op == "==>":
+                return f"(!({l}) || ({r}))"
+            return f"({l} {op} {r})"
+        return "0"
+
+    tmp_box = [0]
+    def cblk(blk, out, indent, env, ret_val, test_mode=False):
+        pad = "    " * indent
+        for s in blk["stmts"]:
+            sk = s[0]
+            if sk == "let":
+                _, nm, _, ty, val, _ = s
+                inferred = ty if ty is not None else infer_c(val, env)
+                env[nm] = inferred
+                out.append(f"{pad}{_c_ty(inferred)} {nm} = {cex(val, env)};\n{pad}(void){nm};")
+            elif sk == "unpack":
+                _, rec, flds, val, _ = s
+                tmp_box[0] += 1
+                tn = f"_ms_unpack_{tmp_box[0]}"
+                out.append(f"{pad}{rec} {tn} = {cex(val, env)};")
+                fmap = dict(recs[rec]["fields"])
+                for fnm in flds:
+                    ft = fmap.get(fnm, "u64")
+                    env[fnm] = ft
+                    out.append(f"{pad}{_c_ty(ft)} {fnm} = {tn}.{fnm};\n{pad}(void){fnm};")
+            elif sk == "assign":
+                _, tgt, op, val, _ = s
+                if tgt[0] == "var":
+                    ts = tgt[1]
+                elif tgt[0] == "field":
+                    ts = f"{tgt[1]}.{tgt[2]}"
+                else:
+                    bt = env.get(tgt[1], "u64")
+                    ts = f"{tgt[1]}.data[{cex(tgt[2], env)}]" if (bt == "buf" or (isinstance(bt, tuple) and bt[0] == "array")) else f"{tgt[1]}.ptr[{cex(tgt[2], env)}]"
+                out.append(f"{pad}{ts} {op} {cex(val, env)};")
+            elif sk == "if":
+                out.append(f"{pad}if ({cex(s[1], env)}) {{")
+                cblk(s[2], out, indent + 1, dict(env), False, test_mode)
+                if s[3] is not None:
+                    out.append(f"{pad}}} else {{")
+                    cblk(s[3], out, indent + 1, dict(env), False, test_mode)
+                out.append(f"{pad}}}")
+            elif sk == "while":
+                out.append(f"{pad}while ({cex(s[1], env)}) {{")
+                cblk(s[4], out, indent + 1, dict(env), False, test_mode)
+                out.append(f"{pad}}}")
+            elif sk == "assert":
+                if test_mode:
+                    out.append(f"{pad}MS_CHECK({cex(s[1], env)});")
+                else:
+                    out.append(f"{pad}if (!({cex(s[1], env)})) {{ return; }}")
+            elif sk == "return":
+                out.append(f"{pad}return {cex(s[1], env)};" if s[1] is not None else f"{pad}return;")
+            elif sk == "expr":
+                out.append(f"{pad}{cex(s[1], env)};")
+        if blk["tail"] is not None:
+            out.append(f"{pad}return {cex(blk['tail'], env)};" if ret_val else f"{pad}{cex(blk['tail'], env)};")
+
+    def sig(f):
+        ps = ", ".join(f"{_c_ty(pt)} {pn}" for pn, _, pt in f["params"]) or "void"
+        return f"{_c_ty(f['ret_ty'])} {_c_fn_name(f['name'])}({ps})"
+
+    guard = f"MS_GENERATED_{safe_mod.upper()}_H"
+    hdr = [f"/* Auto-generated by Mangi Shanti (`ms emit-c`) - Verified Zero-Panic C99 */", f"#ifndef {guard}", f"#define {guard}", "", "#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>", "#include <stdio.h>", "", _C_PRELUDE]
+    for et, ln in sorted(arr_specs):
+        hdr.append(f"typedef struct {{ {et} data[{ln}]; }} ms_arr_{et}_{ln}_t;")
+    if arr_specs:
+        hdr.append("")
+    for r in prog["records"]:
+        if r["is_linear"]:
+            hdr.append("/* @linear resource conserved at compile time */")
+        hdr.append("typedef struct {")
+        for fnm, fty in r["fields"]:
+            hdr.append(f"    {_c_ty(fty)} {fnm};")
+        hdr.append(f"}} {r['name']};\n")
+    for f in prog["fns"]:
+        hdr.append(f"{sig(f)};")
+    hdr.extend(["", f"#endif /* {guard} */", ""])
+    (out_dir / f"{safe_mod}.h").write_text("\n".join(hdr), encoding="utf-8")
+
+    src = [f'#include "{safe_mod}.h"', ""]
+    for c in prog["consts"]:
+        src.append(f"static const {_c_ty(c['ty'])} {c['name']} = {cex(c['value'], {})};")
+    if prog["consts"]:
+        src.append("")
+    const_env = {c["name"]: c["ty"] for c in prog["consts"]}
+    for f in prog["fns"]:
+        env = dict(const_env)
+        for pn, _, pt in f["params"]:
+            env[pn] = pt
+        if f["is_total"]:
+            src.append("/* @total */")
+        if f["never_panics"]:
+            src.append("/* @never_panics */")
+        src.append(f"{sig(f)} {{")
+        for pn, _, _ in f["params"]:
+            src.append(f"    (void){pn};")
+        cblk(f["body"], src, 1, env, f["ret_ty"] != "()", False)
+        src.extend(["}", ""])
+    (out_dir / f"{safe_mod}.c").write_text("\n".join(src), encoding="utf-8")
+
+    tc = [f'#include "{safe_mod}.h"', "#include <stdlib.h>", "", "#define MS_CHECK(cond) do { if (!(cond)) { \\", '    fprintf(stderr, "FAIL %s:%d: %s\\n", __FILE__, __LINE__, #cond); return 1; } } while (0)', ""]
+    for t in prog["tests"]:
+        tc.append(f"static int ms_test_{_c_san(t['name'])}(void) {{")
+        cblk(t["body"], tc, 1, dict(const_env), False, True)
+        tc.extend(["    return 0;", "}", ""])
+    tc.append("int main(void) {")
+    for t in prog["tests"]:
+        tn = _c_san(t["name"])
+        tc.append(f'    if (ms_test_{tn}() != 0) return 1;\n    printf("  [C99 PASS] @test {t["name"]}\\n");')
+    tc.append(f'    printf("C99 VERIFIED: {len(prog["tests"])} test(s) passed ({safe_mod})\\n");\n    return 0;\n}}')
+    (out_dir / f"{safe_mod}_test.c").write_text("\n".join(tc) + "\n", encoding="utf-8")
+
+    mk = f"CC ?= cc\nCFLAGS ?= -std=c99 -O2 -Wall -Wextra -Werror\n\ntest:\n\t$(CC) $(CFLAGS) {safe_mod}.c {safe_mod}_test.c -o {safe_mod}_test\n\t./{safe_mod}_test\n"
+    (out_dir / "Makefile").write_text(mk, encoding="utf-8")
+    return 4
+
+
 def _smt_sort(ty: Any) -> Optional[str]:
     if ty in INT_BOUNDS:
         return "Int"
@@ -2763,6 +3054,12 @@ def main(argv: List[str]) -> int:
             cname = argv[argv.index("--name") + 1] if "--name" in argv else fpath.stem
             cnt = emit_rattle_files(prog, cname, out_dir)
             print(f"EMIT-RATTLE OK: wrote {cnt} files to {out_dir}")
+            return 0
+        if cmd == "emit-c":
+            out_dir = pathlib.Path(argv[argv.index("--out") + 1]) if "--out" in argv else pathlib.Path("c_out")
+            mname = argv[argv.index("--name") + 1] if "--name" in argv else fpath.stem
+            cnt = emit_c_files(prog, mname, out_dir)
+            print(f"EMIT-C OK: wrote {cnt} C99 files to {out_dir}")
             return 0
     except MsError as err:
         if as_sarif or sarif_out is not None:

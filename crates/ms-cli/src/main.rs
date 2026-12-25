@@ -1,6 +1,6 @@
 use ms_mir::lower_program;
 use ms_prover::{verify_program, ProofReport};
-use ms_rattle::{emit_rattle_crate, write_bundle_to_dir};
+use ms_rattle::{emit_c99_bundle, emit_rattle_crate, write_bundle_to_dir, write_c_bundle_to_dir};
 use ms_syntax::ast::{BinOp, Block, Expr, ExprKind, Stmt, UnOp};
 use ms_syntax::parse_program;
 use ms_types::{check_program, CheckedFn, CheckedProgram, Ty};
@@ -36,7 +36,30 @@ fn print_usage() {
     eprintln!("  ms test <file.ms>");
     eprintln!("  ms run <file.ms> [--stdin <text>]");
     eprintln!("  ms emit-rattle <file.ms> --out <dir> [--name <crate>]");
+    eprintln!("  ms emit-c <file.ms> --out <dir> [--name <mod>]");
     eprintln!("  ms bench <file.ms>...");
+}
+
+fn parse_out_name_args(args: &[String], file_path: &Path, default_dir: &str) -> (PathBuf, String) {
+    let mut out_dir = PathBuf::from(default_dir);
+    let mut mod_name = file_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("mangi_crate")
+        .to_string();
+    let mut i = 3;
+    while i < args.len() {
+        if args[i] == "--out" && i + 1 < args.len() {
+            out_dir = PathBuf::from(&args[i + 1]);
+            i += 2;
+        } else if args[i] == "--name" && i + 1 < args.len() {
+            mod_name = args[i + 1].clone();
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    (out_dir, mod_name)
 }
 
 struct SarifFinding {
@@ -507,24 +530,7 @@ fn main() {
             }
         }
         "emit-rattle" => {
-            let mut out_dir = PathBuf::from("rattle_out");
-            let mut crate_name = file_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("mangi_crate")
-                .to_string();
-            let mut i = 3;
-            while i < args.len() {
-                if args[i] == "--out" && i + 1 < args.len() {
-                    out_dir = PathBuf::from(&args[i + 1]);
-                    i += 2;
-                } else if args[i] == "--name" && i + 1 < args.len() {
-                    crate_name = args[i + 1].clone();
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
+            let (out_dir, crate_name) = parse_out_name_args(&args, &file_path, "rattle_out");
             let bundle = emit_rattle_crate(&checked, &crate_name);
             if let Err(e) = write_bundle_to_dir(&bundle, &out_dir) {
                 eprintln!("failed writing Rattle bundle: {e}");
@@ -535,6 +541,20 @@ fn main() {
                 bundle.files.len(),
                 out_dir.display(),
                 bundle.crate_name
+            );
+        }
+        "emit-c" => {
+            let (out_dir, mod_name) = parse_out_name_args(&args, &file_path, "c_out");
+            let bundle = emit_c99_bundle(&checked, &mod_name);
+            if let Err(e) = write_c_bundle_to_dir(&bundle, &out_dir) {
+                eprintln!("failed writing C99 bundle: {e}");
+                process::exit(1);
+            }
+            println!(
+                "EMIT-C OK: wrote {} C99 files to {} (module `{}`)",
+                bundle.files.len(),
+                out_dir.display(),
+                bundle.mod_name
             );
         }
         _ => {

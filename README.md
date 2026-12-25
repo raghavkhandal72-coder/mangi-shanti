@@ -14,8 +14,8 @@
 | Structured MIR | [`crates/ms-mir`](crates/ms-mir/src/lib.rs) | `compiler/body`, `elaborate`, `lower`, `mir` | Structured typed MIR with explicit loop invariants, measures, and `old(...)` bindings |
 | Static Verifier | [`crates/ms-prover`](crates/ms-prover/src/lib.rs) | `compiler/proving` | Path-sensitive Interval + Difference-Bound Matrix (DBM) + Affine Conservation Solver |
 | MIR VM | [`crates/ms-vm`](crates/ms-vm/src/lib.rs) | `compiler/interpreter` | Deterministic, capability-audited zero-panic interpreter & `@test` runner |
-| Rattle Exporter | [`crates/ms-rattle`](crates/ms-rattle/src/lib.rs) | `rattle` + `antt` | Transpiles verified `.ms` crates to `BUILD.bazel`, `.rt`, and AnTT `.antt` stubs |
-| Compiler CLI | [`crates/ms-cli`](crates/ms-cli/src/main.rs) + [`bin/ms.py`](bin/ms.py) | `compiler/driver` | `check`, `prove` (`--json` / `--smt2` / `--sarif`), `test`, `run`, `emit-rattle`, `bench` |
+| Rattle Exporter | [`crates/ms-rattle`](crates/ms-rattle/src/lib.rs) | `rattle` + `antt` + C99 | Transpiles verified `.ms` crates to `BUILD.bazel`, `.rt`, AnTT `.antt` stubs, and zero-dependency C99 (`emit-c`) |
+| Compiler CLI | [`crates/ms-cli`](crates/ms-cli/src/main.rs) + [`bin/ms.py`](bin/ms.py) | `compiler/driver` | `check`, `prove` (`--json` / `--smt2` / `--sarif`), `test`, `run`, `emit-rattle`, `emit-c`, `bench` |
 
 ## Flagship Verified Programs (`examples/`)
 
@@ -33,6 +33,8 @@
 12. [**`examples/12_elf_phdr_bounds.ms`**](examples/12_elf_phdr_bounds.ms) — *Android / gVisor ELF64 `PT_LOAD` Sandbox Loader Guard*: Statically blocks 64-bit segment wrap, `filesz > memsz`, div-by-zero `p_align == 0`, and kernel-space VA wrap.
 13. [**`examples/13_slice_frame_copy.ms`**](examples/13_slice_frame_copy.ms) — *Envoy / Chrome WebSocket Bounded Frame Slicer & XOR Unmasker*: Proves zero Heartbleed-style over-read (`offset + 2 + payload_len <= len(wire)`) and RFC 6455 `mask_key[i % 4]` bounds (`52` proof goals).
 14. [**`examples/14_lora_dataset_guard.ms`**](examples/14_lora_dataset_guard.ms) — *Jugnu / AI Training Data Sanitizer & Linear Quota*: Proves `linear record BatchQuota` conservation (`accepted + rejected == processed <= max_total`), strips ANSI/NUL poison, and caps training sample lengths (`27` proof goals).
+15. [**`examples/15_gmail_mime_header.ms`**](examples/15_gmail_mime_header.ms) — *Gmail / Workspace RFC 5322 Header CRLF & Base64url Guard*: Statically blocks `\r`/`\n`/NUL header injection, caps headers at 998 octets, and proves Base64url decoded ceiling (`30` proof goals).
+16. [**`examples/16_maps_geo_bounds.ms`**](examples/16_maps_geo_bounds.ms) — *Google Maps / S2 Micro-Degree Geo-Fence & Slippy Tile Guard*: Proves overflow-free fixed-point coordinates, `zoom <= 22` bit-shift safety (`1 << zoom <= 4194304`), and geo bounding-box containment (`15` proof goals).
 
 ## Google Security & Infra Showcase Docs
 
@@ -43,7 +45,7 @@
 
 ## Running Right Now
 
-### One-Command Google Benchmark, SARIF & CVE Gate (14 Flagships + 10 CVEs + 1,195 Fuzz/Diff Cases)
+### One-Command Google Benchmark, SARIF, C99 & CVE Gate (16 Flagships + 10 CVEs + 1,303 Fuzz/Diff Cases)
 
 ```powershell
 E:\mangi_shanti\google_showcase.bat
@@ -55,6 +57,7 @@ E:\mangi_shanti\google_showcase.bat
 E:\mangi_shanti\ms.bat prove examples\06_quic_wire.ms --json
 E:\mangi_shanti\ms.bat prove examples\13_slice_frame_copy.ms --sarif
 E:\mangi_shanti\ms.bat prove examples\04_cloud_quota.ms --smt2
+E:\mangi_shanti\ms.bat emit-c examples\16_maps_geo_bounds.ms --out build_c\maps --name maps_geo
 E:\mangi_shanti\ms.bat bench examples\*.ms
 E:\mangi_shanti\ms.bat test examples\08_asn1_der.ms
 E:\mangi_shanti\ms.bat test examples\09_http2_hpack.ms

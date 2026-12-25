@@ -16,7 +16,7 @@ Modern Google infrastructure (Chrome/Wuffs, V8, Envoy/HTTP-2, QUIC/GFE, BoringSS
 4. **Leaked Capability Tokens / Double-Spent Quotas on Error Branches** (`CWE-401`, `CWE-415`)
 5. **Side-Effect & Tool-Call Escalation Inside AI Agent Code** (`CWE-284`, traversal `..`, control-byte smuggling)
 
-**Mangi Shanti (`ms`)** eliminates these at **compile/proof time** via path-sensitive Interval + Difference-Bound Matrix (DBM) + Affine Conservation proofs, linear move tracking across control-flow merges, explicit `uses [...]` capability confinement, `@total` termination ranking measures (`decreases`), SARIF 2.1.0 CWE diagnostics (`--sarif`), SMT-LIB 2.6 (`--smt2`) external solver VC emission, and an export bridge targeting **Rattle `.rt` / AnTT `.antt` / Bazel** (`emit-rattle`).
+**Mangi Shanti (`ms`)** eliminates these at **compile/proof time** via path-sensitive Interval + Difference-Bound Matrix (DBM) + Affine Conservation proofs, linear move tracking across control-flow merges, explicit `uses [...]` capability confinement, `@total` termination ranking measures (`decreases`), SARIF 2.1.0 CWE diagnostics (`--sarif`), SMT-LIB 2.6 (`--smt2`) external solver VC emission, zero-dependency verified **C99 emission (`emit-c`)**, and an export bridge targeting **Rattle `.rt` / AnTT `.antt` / Bazel** (`emit-rattle`).
 
 ---
 
@@ -27,7 +27,7 @@ Run everything cleanly in one command:
 E:\mangi_shanti\google_showcase.bat
 ```
 
-### Verified Flagship Matrix (14/14 Verified · 495 Static Proof Goals · 58 SMT2 VCs · 15 `@test`s · 2,845 VM Steps)
+### Verified Flagship Matrix (16/16 Verified · 540 Static Proof Goals · 77 SMT2 VCs · 17 `@test`s · 3,167 VM Steps)
 
 | Module | Google Target Domain | Static Proof Goals | `@test` Execution | Proven Properties |
 | :--- | :--- | :---: | :---: | :--- |
@@ -44,11 +44,13 @@ E:\mangi_shanti\google_showcase.bat
 | [`examples/11_merkle_audit.ms`](../examples/11_merkle_audit.ms) | Google CT / Trillian RFC 6962 Merkle Audit Verifier | 65 | 1/1 (101 VM steps) | Bounded 30-level CT inclusion proof verification (`pos == used * 8 <= len(proof_bytes)`), zero shift/OOB faults, root digest folding |
 | [`examples/12_elf_phdr_bounds.ms`](../examples/12_elf_phdr_bounds.ms) | Android / gVisor ELF64 `PT_LOAD` Sandbox Loader Guard | 27 | 1/1 (37 VM steps) | Statically blocks 64-bit `filesz > memsz`, `phoff + phnum * 56` wrap, `p_align == 0` div-by-zero, and kernel-space VA wrap |
 | [`examples/13_slice_frame_copy.ms`](../examples/13_slice_frame_copy.ms) | Envoy / Chrome WebSocket Bounded Frame Slicer & XOR Unmasker | 52 | 1/1 (127 VM steps) | Eliminates Heartbleed-style over-reads (`offset + 2 + payload_len <= len(wire)`) and proves `mask_key[i % 4]` bounds with zero panics |
-| [`examples/14_lora_dataset_guard.ms`](../examples/14_lora_dataset_guard.ms) | Jugnu / LLM Dataset Sanitizer & Linear Batch Quota Guard | 27 | 1/1 (351 VM steps) | Enforces `accepted + rejected == processed <= max_total`, strips ANSI/NUL control bytes, and filters markdown noise stubs (`14,165` samples validated) |
+| [`examples/14_lora_dataset_guard.ms`](../examples/14_lora_dataset_guard.ms) | Jugnu / LLM Dataset Sanitizer & Linear Batch Quota Guard | 27 | 1/1 (351 VM steps) | Enforces `accepted + rejected == processed <= max_total`, strips ANSI/NUL control bytes, and filters markdown noise stubs (`14,325` SFT + `84` DPO samples validated) |
+| [`examples/15_gmail_mime_header.ms`](../examples/15_gmail_mime_header.ms) | Gmail / Workspace RFC 5322 Header CRLF & Base64url Guard | 30 | 1/1 (309 VM steps) | Blocks `\r`/`\n`/NUL header injection (`CWE-93/113`), enforces 998-byte RFC 5322 line cap, proves Base64url ceiling & linear budget |
+| [`examples/16_maps_geo_bounds.ms`](../examples/16_maps_geo_bounds.ms) | Google Maps / S2 Micro-Degree Geo-Fence & Slippy Tile Guard | 15 | 1/1 (13 VM steps) | Proves `zoom <= 22` bit-shift safety (`1 << zoom <= 4194304`), overflow-free fixed-point micro-degree L1 distance & containment |
 
 ---
 
-## 3. Static Rejection of 10 Classic CWE Classes (SARIF 2.1.0) + 1,195 Adversarial/Differential VM Vectors
+## 3. Static Rejection of 10 Classic CWE Classes (SARIF 2.1.0) + 1,303 Adversarial/Differential VM Vectors
 
 Verified automatically inside `google_showcase.bat` (all 10 unsafe counterparts exit `rc=1` prior to execution and emit machine-readable **SARIF 2.1.0** `MS-CWE-*` findings):
 
@@ -65,7 +67,7 @@ Verified automatically inside `google_showcase.bat` (all 10 unsafe counterparts 
 | `CWE-284` Side-Effect / Capability Smuggling (`uses []` calling `audit_event`) | `MS-CWE-284` | `[capability 2:5] calling audit_event requires ['audit'] not in caller uses` |
 | Broken Quota / Loop Conservation Invariant | `MS-CWE-703` | `[proof 4:35] (bogus::loop_preserved_0) loop invariant #0 preserved` |
 
-Additionally, `[5/5]` in `google_showcase.bat` executes **1,195 deterministic boundary, fuzz, and differential vectors** across all parsers (including differential oracle testing of `utf8_valid` against Python stdlib UTF-8 decoding, Heartbleed/WebSocket roundtrips, and dataset byte sanitization) with **0 VM faults**, alongside stage-by-stage verification timing (`ms bench`).
+Additionally, `[5/5]` in `google_showcase.bat` executes **1,303 deterministic boundary, fuzz, and differential vectors** across all parsers (including differential oracle testing of `utf8_valid` against Python stdlib UTF-8 decoding, Heartbleed/WebSocket roundtrips, Gmail CRLF rejection, Maps shift bounds, and dataset byte sanitization) with **0 VM faults**, alongside stage-by-stage verification timing (`ms bench`) and **C99 emission (`emit-c`)** across all 16 modules.
 
 ---
 
@@ -82,7 +84,13 @@ E:\mangi_shanti\ms.bat bench examples\01_varint_wire.ms examples\13_slice_frame_
 ```powershell
 E:\mangi_shanti\ms.bat prove examples\04_cloud_quota.ms --smt2
 ```
-Emits standard `(set-logic QF_NIA)` preconditions and negated postcondition/record-invariant `(check-sat)` obligations (58 total `check-sat` queries across the suite; Z3 cross-checked in CI across `04_cloud_quota.ms`, `05_aidc_tspl.ms`, `07_mcp_policy_guard.ms`, `13_slice_frame_copy.ms`, and `14_lora_dataset_guard.ms`).
+Emits standard `(set-logic QF_NIA)` preconditions and negated postcondition/record-invariant `(check-sat)` obligations (77 total `check-sat` queries across the suite; Z3 cross-checked in CI across `04_cloud_quota.ms`, `05_aidc_tspl.ms`, `07_mcp_policy_guard.ms`, `13_slice_frame_copy.ms`, `14_lora_dataset_guard.ms`, `15_gmail_mime_header.ms`, and `16_maps_geo_bounds.ms`).
+
+### Zero-Dependency Native C99 Backend (`emit-c`)
+```powershell
+E:\mangi_shanti\ms.bat emit-c examples\16_maps_geo_bounds.ms --out build_c\maps --name maps_geo
+```
+Generates `<mod>.h`, `<mod>.c`, `<mod>_test.c`, and `Makefile`; Linux CI compiles and executes all **16 flagship test suites** natively via `gcc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=undefined`.
 
 ### Rattle / AnTT Bazel Export
 ```powershell
@@ -95,5 +103,5 @@ Generates `BUILD.bazel` (`rattle_library` / `rattle_binary` + `rattle_test`), `s
 ## 5. Toolchain Verification & Linux CI Notes
 
 - **Rust Workspace (`crates/ms-syntax`, `ms-types`, `ms-mir`, `ms-prover`, `ms-vm`, `ms-rattle`, `ms-cli`):** Zero external Cargo dependencies (`std`-only). `cargo check --workspace --all-targets` and strict `cargo clippy --workspace --all-targets -- -D warnings` pass with zero warnings (`rc=0`).
-- **Native Test Linking Note on This Windows Host:** `cargo test --workspace` compiles Rust targets down to `rust-lld`, which currently lacks Windows SDK import libraries (`kernel32.lib`, `ntdll.lib`, `userenv.lib`, `ws2_32.lib`, `dbghelp.lib`) in `C:/Users/dell/AppData/Local/cargo-xwin/xwin/...` (and no WSL distribution is installed on this host). On Linux, macOS, or Windows with MSVC/Windows SDK `.lib` files installed — automated in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and [`scripts/verify_rattle_linux.sh`](../scripts/verify_rattle_linux.sh) — `cargo test --workspace` links and runs [`crates/ms-cli/tests/e2e.rs`](../crates/ms-cli/tests/e2e.rs) across all 14 flagships, 10 negative CWE gates, SARIF 2.1.0, and `ms bench`, while CI runs `z3` directly on emitted `--smt2` VCs and uploads verified SARIF/SMT2/Rattle artifacts.
+- **Native Test Linking Note on This Windows Host:** `cargo test --workspace` compiles Rust targets down to `rust-lld`, which currently lacks Windows SDK import libraries (`kernel32.lib`, `ntdll.lib`, `userenv.lib`, `ws2_32.lib`, `dbghelp.lib`) in `C:/Users/dell/AppData/Local/cargo-xwin/xwin/...` (and no WSL distribution is installed on this host). On Linux, macOS, or Windows with MSVC/Windows SDK `.lib` files installed — automated in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) and [`scripts/verify_rattle_linux.sh`](../scripts/verify_rattle_linux.sh) — `cargo test --workspace` links and runs [`crates/ms-cli/tests/e2e.rs`](../crates/ms-cli/tests/e2e.rs) across all 16 flagships, 10 negative CWE gates, SARIF 2.1.0, `emit-c`, and `ms bench`, while CI compiles & runs all 16 C99 binaries with `gcc -fsanitize=undefined`, runs `z3` across 7 `--smt2` modules, and uploads verified artifacts.
 - **Full Feature-Parity Runner (`bin/ms.py` / `ms.bat`):** Executes the complete parser, linear/capability checker, Interval+DBM+Affine prover, VM, JSON attestation, SMT-LIB 2.6 VC emitter, differential/adversarial fuzz harness, and Rattle exporter natively on Windows today.

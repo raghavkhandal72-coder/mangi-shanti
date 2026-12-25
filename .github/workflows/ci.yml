@@ -52,21 +52,26 @@ jobs:
       - name: Test ms-cli e2e
         run: cargo test -p ms-cli -- --nocapture
 
-      - name: Run compiled `ms-cli` across all 14 flagships, Z3 SMT-LIB2 cross-checks, SARIF & bench
+      - name: Run compiled `ms-cli` across all 16 flagships, GCC C99 UBSan tests, Z3 SMT2 & SARIF
         run: |
           cargo build --release -p ms-cli
           MS_BIN="./target/release/ms-cli"
-          mkdir -p /tmp/ms_artifacts/sarif /tmp/ms_artifacts/smt2
+          mkdir -p /tmp/ms_artifacts/sarif /tmp/ms_artifacts/smt2 /tmp/ms_artifacts/c99
           for f in examples/*.ms; do
-            echo "=== Native Rust `ms-cli` check/prove/sarif/test: $f ==="
+            echo "=== Native Rust `ms-cli` check/prove/sarif/test/emit-c: $f ==="
             base=$(basename "$f" .ms)
+            safe="ms_${base}"
             "$MS_BIN" check "$f"
             "$MS_BIN" prove "$f" --sarif-out "/tmp/ms_artifacts/sarif/${base}.sarif.json"
             "$MS_BIN" test "$f"
+            c_dir="/tmp/ms_artifacts/c99/${base}"
+            "$MS_BIN" emit-c "$f" --out "$c_dir" --name "$base"
+            gcc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=undefined "${c_dir}/${safe}.c" "${c_dir}/${safe}_test.c" -o "${c_dir}/${safe}_test"
+            "${c_dir}/${safe}_test"
           done
           "$MS_BIN" bench examples/*.ms
           "$MS_BIN" prove examples/06_quic_wire.ms --json
-          for smt_ex in examples/04_cloud_quota.ms examples/05_aidc_tspl.ms examples/07_mcp_policy_guard.ms examples/13_slice_frame_copy.ms examples/14_lora_dataset_guard.ms; do
+          for smt_ex in examples/04_cloud_quota.ms examples/05_aidc_tspl.ms examples/07_mcp_policy_guard.ms examples/13_slice_frame_copy.ms examples/14_lora_dataset_guard.ms examples/15_gmail_mime_header.ms examples/16_maps_geo_bounds.ms; do
             base=$(basename "$smt_ex" .ms)
             smt_file="/tmp/ms_artifacts/smt2/${base}.smt2"
             "$MS_BIN" prove "$smt_ex" --smt2 > "$smt_file"
@@ -91,10 +96,10 @@ jobs:
           "$MS_BIN" emit-rattle examples/08_asn1_der.ms --out /tmp/ms_artifacts/der_rattle --name asn1_der
           "$MS_BIN" emit-rattle examples/13_slice_frame_copy.ms --out /tmp/ms_artifacts/frame_rattle --name slice_frame_copy
 
-      - name: Run Google Security & Infrastructure Scorecard (14 flagships + SARIF + SMT2 + 10 CVEs + fuzz suite)
+      - name: Run Google Security & Infrastructure Scorecard (16 flagships + SARIF + C99 + SMT2 + 10 CVEs + fuzz suite)
         run: python3 bin/google_benchmark.py
 
-      - name: Upload verified SARIF 2.1.0 reports, SMT-LIB2 VCs & Rattle/AnTT bundles
+      - name: Upload verified SARIF 2.1.0 reports, SMT-LIB2 VCs, C99 binaries & Rattle/AnTT bundles
         uses: actions/upload-artifact@v4
         with:
           name: mangi-shanti-verified-artifacts

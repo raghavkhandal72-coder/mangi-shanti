@@ -1,6 +1,27 @@
+pub mod c_emit;
 pub mod emit;
 
+pub use c_emit::{emit_c99_bundle, CBundle};
 pub use emit::{emit_rattle_crate, write_bundle_to_dir, RattleBundle};
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+pub fn write_files_map(files: &BTreeMap<String, String>, out_dir: &Path) -> std::io::Result<()> {
+    for (rel, content) in files {
+        let full = out_dir.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(full, content)?;
+    }
+    Ok(())
+}
+
+pub fn write_c_bundle_to_dir(bundle: &CBundle, out_dir: &Path) -> std::io::Result<()> {
+    write_files_map(&bundle.files, out_dir)
+}
 
 #[cfg(test)]
 mod tests {
@@ -27,5 +48,27 @@ mod tests {
         let rt = &bundle.files["src/lib.rt"];
         assert!(rt.contains("#![total]"));
         assert!(rt.contains("requires { (x < 255) }"));
+    }
+
+    #[test]
+    fn emits_c99_bundle_for_verified_program() {
+        let src = r#"
+            @total @never_panics
+            pub fn inc(x: u8) -> u8
+                requires { x < 255 }
+                ensures { result == x + 1 }
+            { x + 1 }
+            @test check_inc {
+                assert!(inc(41) == 42);
+            }
+        "#;
+        let checked = check_program(&parse_program(src).unwrap()).unwrap();
+        let c_bundle = emit_c99_bundle(&checked, "inc_demo");
+        assert!(c_bundle.files.contains_key("inc_demo.h"));
+        assert!(c_bundle.files.contains_key("inc_demo.c"));
+        assert!(c_bundle.files.contains_key("inc_demo_test.c"));
+        assert!(c_bundle.files.contains_key("Makefile"));
+        assert!(c_bundle.files["inc_demo.c"].contains("uint8_t inc(uint8_t x)"));
+        assert!(c_bundle.files["inc_demo_test.c"].contains("MS_CHECK"));
     }
 }

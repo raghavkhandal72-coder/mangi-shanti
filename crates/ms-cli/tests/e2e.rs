@@ -44,6 +44,8 @@ fn verifies_and_runs_all_flagship_examples() {
         "examples/12_elf_phdr_bounds.ms",
         "examples/13_slice_frame_copy.ms",
         "examples/14_lora_dataset_guard.ms",
+        "examples/15_gmail_mime_header.ms",
+        "examples/16_maps_geo_bounds.ms",
     ] {
         run_example(rel);
     }
@@ -131,4 +133,18 @@ fn cli_emits_sarif_v21_and_runs_bench() {
     assert!(bench.status.success());
     let bench_out = String::from_utf8_lossy(&bench.stdout);
     assert!(bench_out.contains("TOTAL: 2 file(s)"), "unexpected bench: {bench_out}");
+
+    let c_out = std::env::temp_dir().join(format!("ms_e2e_c99_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&c_out);
+    let emitc = Command::new(exe)
+        .args(["emit-c", "examples/16_maps_geo_bounds.ms", "--out", c_out.to_str().unwrap(), "--name", "maps_geo"])
+        .current_dir(&root)
+        .output()
+        .expect("run ms-cli emit-c");
+    assert!(emitc.status.success(), "emit-c failed: {}", String::from_utf8_lossy(&emitc.stderr));
+    assert!(c_out.join("maps_geo.h").exists());
+    assert!(c_out.join("maps_geo.c").exists());
+    assert!(c_out.join("maps_geo_test.c").exists());
+    assert!(c_out.join("Makefile").exists());
+    let _ = std::fs::remove_dir_all(&c_out);
 }

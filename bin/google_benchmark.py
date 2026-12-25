@@ -41,6 +41,8 @@ FLAGSHIPS = [
     ("12_elf_phdr_bounds.ms", "Android / gVisor ELF64 PT_LOAD Sandbox Loader Guard"),
     ("13_slice_frame_copy.ms", "Envoy / Chrome WebSocket Bounded Frame Slicer & XOR Unmasker"),
     ("14_lora_dataset_guard.ms", "Jugnu / LLM Dataset Sanitizer & Linear Batch Quota Guard"),
+    ("15_gmail_mime_header.ms", "Gmail / Workspace RFC 5322 Header CRLF & Base64url Guard"),
+    ("16_maps_geo_bounds.ms", "Google Maps / S2 Micro-Degree Geo-Fence & Slippy Tile Guard"),
 ]
 
 EXPECTED_SARIF_RULES = {
@@ -265,6 +267,29 @@ def run_adversarial_vm_suite() -> int:
         assert len(san) <= 40 and all((32 <= b <= 126) or b in (9, 10) for b in san)
         cases += 1
 
+    p_gmail = parse_and_verify("15_gmail_mime_header.ms")
+    for hdr in [b"", b"Subj: a\r\nBcc: x", b"X: ok\nY: bad", b"Z: \x00nul", b"A" * 999]:
+        ok, _, _, _ = ms_mod.run_vm(p_gmail, "header_value_is_clean", args=[hdr])
+        assert not ok, f"Unsafe MIME header accepted: {hdr!r}"
+        cases += 1
+    for _ in range(40):
+        enc_len = rng.choice([0, 4, 8, 12, 100, 1024, 1048576])
+        ceil_v, _, _, _ = ms_mod.run_vm(p_gmail, "b64url_decoded_ceiling", args=[enc_len])
+        assert ceil_v == (enc_len * 3) // 4
+        cases += 1
+
+    p_maps = parse_and_verify("16_maps_geo_bounds.ms")
+    for zoom in range(0, 23):
+        dim, _, _, _ = ms_mod.run_vm(p_maps, "slippy_tile_grid_dim", args=[zoom])
+        assert dim == (1 << zoom)
+        cases += 1
+    for _ in range(40):
+        lat1, lat2 = rng.randint(0, 180000000), rng.randint(0, 180000000)
+        lon1, lon2 = rng.randint(0, 360000000), rng.randint(0, 360000000)
+        d, _, _, _ = ms_mod.run_vm(p_maps, "l1_geo_manhattan", args=[lat1, lon1, lat2, lon2])
+        assert d == abs(lat1 - lat2) + abs(lon1 - lon2)
+        cases += 1
+
     return cases
 
 
@@ -322,6 +347,15 @@ def main() -> int:
             assert (rattle_dir / "BUILD.bazel").exists()
             assert (rattle_dir / "specs" / "Lib.antt").exists()
             assert (rattle_dir / "proofs" / "Invariants.antt").exists()
+
+            c_dir = tmp_path / f"{ex.stem}_c"
+            safe_c = ("ms_" + ex.stem) if ex.stem[0].isdigit() else ex.stem
+            ec = run_ms("emit-c", rel, "--out", str(c_dir), "--name", ex.stem)
+            assert ec.returncode == 0, f"emit-c failed on {fname}: {ec.stderr}"
+            assert (c_dir / f"{safe_c}.h").exists()
+            assert (c_dir / f"{safe_c}.c").exists()
+            assert (c_dir / f"{safe_c}_test.c").exists()
+            assert (c_dir / "Makefile").exists()
 
             print(
                 f"  [VERIFIED] {fname:<24} | goals={goals:>2} | tests={tests_this} ({steps_this:>4} VM steps) | {title}"
