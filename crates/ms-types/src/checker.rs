@@ -386,6 +386,14 @@ impl<'a> CheckerCtx<'a> {
         }
     }
 
+    fn is_place_expr(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(_) | ExprKind::Old(_) => true,
+            ExprKind::Field { base, .. } | ExprKind::Borrow { expr: base } => Self::is_place_expr(base),
+            _ => false,
+        }
+    }
+
     fn check_block(&mut self, blk: &Block, expected_tail: Option<&Ty>) -> Result<Ty, ()> {
         let saved_keys: BTreeSet<String> = self.env.keys().cloned().collect();
         for stmt in &blk.stmts {
@@ -979,8 +987,9 @@ impl<'a> CheckerCtx<'a> {
                 Ok(target)
             }
             ExprKind::Index { base, index } => {
-                let bt = self.check_expr(base, None, true)?;
-                let it = self.check_expr(index, Some(&Ty::U64), true)?;
+                let base_ro = self.in_spec || Self::is_place_expr(base);
+                let bt = self.check_expr(base, None, base_ro)?;
+                let it = self.check_expr(index, Some(&Ty::U64), ro)?;
                 if !it.is_int() {
                     self.errors.push(TypeError {
                         message: format!("index must be integer, got `{it:?}`"),
@@ -1000,7 +1009,14 @@ impl<'a> CheckerCtx<'a> {
                 }
             }
             ExprKind::Field { base, field } => {
-                let bt = self.check_expr(base, None, true)?;
+                let base_is_place = Self::is_place_expr(base);
+                let bt = self.check_expr(base, None, self.in_spec || base_is_place)?;
+                if !self.in_spec && !base_is_place && bt.is_strictly_linear(self.records) {
+                    self.errors.push(TypeError {
+                        message: format!("linear temporary `{bt:?}` dropped by direct field access; bind and unpack it first"),
+                        span: expr.span,
+                    });
+                }
                 if let Ty::Record(rname) = bt {
                     if let Some((_, fty)) = self
                         .records
@@ -1066,7 +1082,8 @@ impl<'a> CheckerCtx<'a> {
                         });
                         return Ok(Ty::U64);
                     }
-                    let at = self.check_expr(&args[0], None, true)?;
+                    let arg_ro = self.in_spec || Self::is_place_expr(&args[0]);
+                    let at = self.check_expr(&args[0], None, arg_ro)?;
                     if !matches!(at, Ty::Bytes | Ty::Buf | Ty::Array { .. }) {
                         self.errors.push(TypeError {
                             message: format!("`len` expects `bytes`, `buf`, or array, got `{at:?}`"),
@@ -1127,7 +1144,8 @@ impl<'a> CheckerCtx<'a> {
                                 span: expr.span,
                             });
                         }
-                        let rt = self.check_expr(receiver, None, true)?;
+                        let recv_ro = self.in_spec || Self::is_place_expr(receiver);
+                        let rt = self.check_expr(receiver, None, recv_ro)?;
                         if !matches!(rt, Ty::Bytes | Ty::Buf | Ty::Array { .. }) {
                             self.errors.push(TypeError {
                                 message: format!("`.len()` not supported on `{rt:?}`"),
@@ -1143,7 +1161,8 @@ impl<'a> CheckerCtx<'a> {
                                 span: expr.span,
                             });
                         }
-                        let rt = self.check_expr(receiver, None, true)?;
+                        let recv_ro = self.in_spec || Self::is_place_expr(receiver);
+                        let rt = self.check_expr(receiver, None, recv_ro)?;
                         match rt {
                             Ty::Buf | Ty::Bytes => Ok(Ty::Bytes),
                             Ty::Array { elem, .. } if *elem == Ty::U8 => Ok(Ty::Bytes),

@@ -461,13 +461,17 @@ pub fn refine_cond(
             };
             refine_cmp(state, eff_op, left, right, const_vals)
         }
-        MirExprKind::Var(name) => {
-            let mut next = state.clone();
-            let iv = if truth { Interval::exact(1) } else { Interval::exact(0) };
-            if next.set_var_interval(name.clone(), iv) {
-                Some(next)
+        MirExprKind::Var(_) | MirExprKind::Field { .. } | MirExprKind::Old(_) => {
+            if let Some(k) = as_key(expr) {
+                let mut next = state.clone();
+                let iv = if truth { Interval::exact(1) } else { Interval::exact(0) };
+                if next.set_var_interval(k, iv) && next.propagate_closure() {
+                    Some(next)
+                } else {
+                    None
+                }
             } else {
-                None
+                Some(state.clone())
             }
         }
         _ => Some(state.clone()),

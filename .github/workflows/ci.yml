@@ -52,11 +52,11 @@ jobs:
       - name: Test ms-cli e2e
         run: cargo test -p ms-cli -- --nocapture
 
-      - name: Run compiled `ms-cli` across all 16 flagships (check, prove, SARIF, test & bench)
+      - name: Run compiled `ms-cli` across all 19 flagships (check, prove, SARIF, test, C99 & Fuzz harness)
         run: |
           cargo build --release -p ms-cli
           MS_BIN="./target/release/ms-cli"
-          mkdir -p /tmp/ms_artifacts/sarif /tmp/ms_artifacts/smt2 /tmp/ms_artifacts/c99
+          mkdir -p /tmp/ms_artifacts/sarif /tmp/ms_artifacts/smt2 /tmp/ms_artifacts/c99 /tmp/ms_artifacts/fuzz
           for f in examples/*.ms; do
             echo "=== Native Rust ms-cli: $f ==="
             base=$(basename "$f" .ms)
@@ -64,18 +64,20 @@ jobs:
             "$MS_BIN" prove "$f" --sarif-out "/tmp/ms_artifacts/sarif/${base}.sarif.json"
             "$MS_BIN" test "$f"
             "$MS_BIN" emit-c "$f" --out "/tmp/ms_artifacts/c99/${base}" --name "$base"
+            "$MS_BIN" emit-fuzz "$f" --out "/tmp/ms_artifacts/fuzz/${base}" --name "$base"
           done
           "$MS_BIN" bench examples/*.ms
           "$MS_BIN" prove examples/06_quic_wire.ms --json > /tmp/ms_artifacts/06_quic_wire.proof.json
           "$MS_BIN" emit-rattle examples/08_asn1_der.ms --out /tmp/ms_artifacts/der_rattle --name asn1_der
           "$MS_BIN" emit-rattle examples/13_slice_frame_copy.ms --out /tmp/ms_artifacts/frame_rattle --name slice_frame_copy
 
-      - name: Compile & execute all 16 emitted C99 modules (gcc -std=c99 -Wall -Wextra -Werror -fsanitize=undefined)
+      - name: Compile & execute all 19 emitted C99 + Fuzz harnesses (gcc -std=c99 -Wall -Wextra -Werror -fsanitize=undefined)
         run: |
           for f in examples/*.ms; do
             base=$(basename "$f" .ms)
             safe="ms_${base}"
             c_dir="/tmp/ms_artifacts/c99/${base}"
+            fuzz_dir="/tmp/ms_artifacts/fuzz/${base}"
             echo "=== GCC C99 UBSan: ${safe} ==="
             if ! gcc_err=$(gcc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=undefined "${c_dir}/${safe}.c" "${c_dir}/${safe}_test.c" -o "${c_dir}/${safe}_test" 2>&1); then
               echo "$gcc_err"
@@ -90,12 +92,27 @@ jobs:
               exit 1
             fi
             echo "$test_out"
+
+            echo "=== GCC Fuzz Smoke UBSan: ${safe} ==="
+            if ! fuzz_err=$(gcc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DMS_FUZZ_STANDALONE "${fuzz_dir}/${safe}.c" "${fuzz_dir}/${safe}_fuzz.c" -o "${fuzz_dir}/${safe}_smoke" 2>&1); then
+              echo "$fuzz_err"
+              first_err=$(printf '%s' "$fuzz_err" | tr '\n' ' ' | cut -c1-400)
+              echo "::error title=GCC Fuzz Harness failure on ${safe}::${first_err}"
+              exit 1
+            fi
+            if ! fuzz_out=$("${fuzz_dir}/${safe}_smoke" "${fuzz_dir}"/corpus/*.bin 2>&1); then
+              echo "$fuzz_out"
+              first_err=$(printf '%s' "$fuzz_out" | tr '\n' ' ' | cut -c1-400)
+              echo "::error title=Fuzz smoke failure on ${safe}::${first_err}"
+              exit 1
+            fi
+            echo "$fuzz_out"
           done
 
-      - name: Cross-check emitted SMT-LIB2 obligations in Z3 across 7 modules
+      - name: Cross-check emitted SMT-LIB2 obligations in Z3 across 10 modules
         run: |
           MS_BIN="./target/release/ms-cli"
-          for smt_ex in examples/04_cloud_quota.ms examples/05_aidc_tspl.ms examples/07_mcp_policy_guard.ms examples/13_slice_frame_copy.ms examples/14_lora_dataset_guard.ms examples/15_gmail_mime_header.ms examples/16_maps_geo_bounds.ms; do
+          for smt_ex in examples/04_cloud_quota.ms examples/05_aidc_tspl.ms examples/07_mcp_policy_guard.ms examples/13_slice_frame_copy.ms examples/14_lora_dataset_guard.ms examples/15_gmail_mime_header.ms examples/16_maps_geo_bounds.ms examples/17_agent_killswitch_gate.ms examples/18_oauth_jwt_guard.ms examples/19_ssrf_url_guard.ms; do
             base=$(basename "$smt_ex" .ms)
             smt_file="/tmp/ms_artifacts/smt2/${base}.smt2"
             "$MS_BIN" prove "$smt_ex" --smt2 > "$smt_file"
@@ -115,7 +132,7 @@ jobs:
           PY
           done
 
-      - name: Run Google Security & Infrastructure Scorecard (16 flagships + SARIF + C99 + SMT2 + 10 CVEs + fuzz suite)
+      - name: Run Google Security & Infrastructure Scorecard (19 flagships + SARIF + C99 + Fuzz + SMT2 + 14 CVEs)
         run: python3 bin/google_benchmark.py
 
       - name: Upload verified SARIF 2.1.0 reports, SMT-LIB2 VCs, C99 binaries & Rattle/AnTT bundles

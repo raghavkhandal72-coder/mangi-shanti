@@ -555,7 +555,21 @@ impl<'a> VmRuntime<'a> {
                 match (op, iv) {
                     (UnOp::Not, VmValue::Bool(b)) => Ok(VmValue::Bool(!b)),
                     (UnOp::Not, VmValue::Int(v, t)) => Ok(VmValue::Int(!v, t)),
-                    (UnOp::Neg, VmValue::Int(v, t)) => Ok(VmValue::Int(-v, t)),
+                    (UnOp::Neg, VmValue::Int(v, t)) => {
+                        let neg = v.checked_neg().ok_or_else(|| VmFault {
+                            message: format!("integer overflow negating `{v}`"),
+                            span,
+                        })?;
+                        if let Some((lo, hi)) = t.int_bounds() {
+                            if neg < lo || neg > hi {
+                                return Err(VmFault {
+                                    message: format!("integer overflow: -{v} outside `{t:?}`"),
+                                    span,
+                                });
+                            }
+                        }
+                        Ok(VmValue::Int(neg, t))
+                    }
                     _ => Err(VmFault {
                         message: "type mismatch in unary op".into(),
                         span,

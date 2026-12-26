@@ -1,6 +1,9 @@
 use ms_mir::lower_program;
 use ms_prover::{verify_program, ProofReport};
-use ms_rattle::{emit_c99_bundle, emit_rattle_crate, write_bundle_to_dir, write_c_bundle_to_dir};
+use ms_rattle::{
+    emit_c99_bundle, emit_fuzz_bundle, emit_rattle_crate, write_bundle_to_dir,
+    write_c_bundle_to_dir, write_fuzz_bundle_to_dir,
+};
 use ms_syntax::ast::{BinOp, Block, Expr, ExprKind, Stmt, UnOp};
 use ms_syntax::parse_program;
 use ms_types::{check_program, CheckedFn, CheckedProgram, Ty};
@@ -37,6 +40,7 @@ fn print_usage() {
     eprintln!("  ms run <file.ms> [--stdin <text>]");
     eprintln!("  ms emit-rattle <file.ms> --out <dir> [--name <crate>]");
     eprintln!("  ms emit-c <file.ms> --out <dir> [--name <mod>]");
+    eprintln!("  ms emit-fuzz <file.ms> --out <dir> [--name <mod>]");
     eprintln!("  ms bench <file.ms>...");
 }
 
@@ -98,6 +102,9 @@ fn classify_sarif_rule(stage: &str, goal_name: &str, message: &str) -> &'static 
     }
     if m.contains("linear") || m.contains("not consumed") || m.contains("unconsumed") || m.contains("moved") {
         return "MS-CWE-401";
+    }
+    if m.contains("neg ") || m.contains("negat") {
+        return "MS-CWE-190";
     }
     if m.contains("underflow") || (m.contains("[-") && (m.contains("arith_bounds") || m.contains("- result") || g.contains("arith"))) {
         return "MS-CWE-191";
@@ -553,6 +560,21 @@ fn main() {
             println!(
                 "EMIT-C OK: wrote {} C99 files to {} (module `{}`)",
                 bundle.files.len(),
+                out_dir.display(),
+                bundle.mod_name
+            );
+        }
+        "emit-fuzz" => {
+            let (out_dir, mod_name) = parse_out_name_args(&args, &file_path, "fuzz_out");
+            let bundle = emit_fuzz_bundle(&checked, &mod_name);
+            if let Err(e) = write_fuzz_bundle_to_dir(&bundle, &out_dir) {
+                eprintln!("failed writing fuzz harness bundle: {e}");
+                process::exit(1);
+            }
+            println!(
+                "EMIT-FUZZ OK: wrote {} files + {} corpus seeds to {} (module `{}`)",
+                bundle.text_files.len(),
+                bundle.bin_files.len(),
                 out_dir.display(),
                 bundle.mod_name
             );

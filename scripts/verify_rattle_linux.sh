@@ -21,17 +21,20 @@ for f in examples/*.ms; do
     "$MS_BIN" test "$f"
     "$MS_BIN" emit-rattle "$f" --out "/tmp/ms_rattle_linux_verify/${base}_rattle" --name "$base"
     "$MS_BIN" emit-c "$f" --out "/tmp/ms_rattle_linux_verify/${base}_c" --name "$base"
+    "$MS_BIN" emit-fuzz "$f" --out "/tmp/ms_rattle_linux_verify/${base}_fuzz" --name "$base"
     if command -v gcc >/dev/null 2>&1; then
         safe="ms_${base}"
         gcc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=undefined "/tmp/ms_rattle_linux_verify/${base}_c/${safe}.c" "/tmp/ms_rattle_linux_verify/${base}_c/${safe}_test.c" -o "/tmp/ms_rattle_linux_verify/${base}_c/${safe}_test"
         "/tmp/ms_rattle_linux_verify/${base}_c/${safe}_test"
+        gcc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=undefined -DMS_FUZZ_STANDALONE "/tmp/ms_rattle_linux_verify/${base}_fuzz/${safe}.c" "/tmp/ms_rattle_linux_verify/${base}_fuzz/${safe}_fuzz.c" -o "/tmp/ms_rattle_linux_verify/${base}_fuzz/${safe}_smoke"
+        "/tmp/ms_rattle_linux_verify/${base}_fuzz/${safe}_smoke" "/tmp/ms_rattle_linux_verify/${base}_fuzz/corpus"/*.bin
     fi
 done
 "$MS_BIN" bench examples/*.ms
 
 if command -v z3 >/dev/null 2>&1; then
     echo "=== [Optional Z3 Cross-Check across straight-line modules] ==="
-    for b in 04_cloud_quota 05_aidc_tspl 07_mcp_policy_guard 13_slice_frame_copy 14_lora_dataset_guard 15_gmail_mime_header 16_maps_geo_bounds; do
+    for b in 04_cloud_quota 05_aidc_tspl 07_mcp_policy_guard 13_slice_frame_copy 14_lora_dataset_guard 15_gmail_mime_header 16_maps_geo_bounds 17_agent_killswitch_gate 18_oauth_jwt_guard 19_ssrf_url_guard; do
         echo "--- z3 ${b}.smt2 ---"
         z3 "/tmp/ms_rattle_linux_verify/${b}.smt2"
     done

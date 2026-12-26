@@ -695,10 +695,25 @@ def check_program(prog: Dict[str, Any]) -> None:
     def is_strictly_linear(ty: Any) -> bool:
         return isinstance(ty, str) and ty in rec_map and rec_map[ty]["is_linear"]
 
-    def check_expr(e, env, state, allowed_caps, ro: bool, ret_ty, allow_res: bool, in_loop: bool) -> Any:
+    def is_place_expr(e) -> bool:
+        k = e[0]
+        if k in {"var", "old"}:
+            return True
+        if k == "field":
+            return is_place_expr(e[2])
+        if k == "unary" and e[2] == "&":
+            return is_place_expr(e[3])
+        return False
+
+    def check_expr(e, env, state, allowed_caps, ro: bool, ret_ty, allow_res: bool, in_loop: bool, expected: Any = None, in_spec: bool = False) -> Any:
         kind = e[0]
         sp = e[1]
         if kind == "int":
+            if expected in INT_BOUNDS:
+                lo, hi = INT_BOUNDS[expected]
+                if not (lo <= e[2] <= hi):
+                    raise MsError("type", f"integer literal `{e[2]}` out of range for `{expected}`", sp)
+                return expected
             return "u64" if e[2] >= 0 else "i64"
         if kind == "bool":
             return "bool"
@@ -707,11 +722,15 @@ def check_program(prog: Dict[str, Any]) -> None:
         if kind == "array":
             els = e[2]
             if not els:
-                return ("array", "u8", 0)
-            t0 = check_expr(els[0], env, state, allowed_caps, ro, ret_ty, allow_res, in_loop)
+                return expected if (isinstance(expected, tuple) and expected[0] == "array" and expected[2] == 0) else ("array", "u8", 0)
+            inner_exp = expected[1] if (isinstance(expected, tuple) and expected[0] == "array") else None
+            t0 = check_expr(els[0], env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, inner_exp, in_spec)
+            for el in els[1:]:
+                check_expr(el, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, t0, in_spec)
             return ("array", t0, len(els))
         if kind == "array_rep":
-            t0 = check_expr(e[2], env, state, allowed_caps, ro, ret_ty, allow_res, in_loop)
+            inner_exp = expected[1] if (isinstance(expected, tuple) and expected[0] == "array") else None
+            t0 = check_expr(e[2], env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, inner_exp, in_spec)
             return ("array", t0, e[3])
         if kind == "var":
             nm = e[2]
@@ -731,7 +750,7 @@ def check_program(prog: Dict[str, Any]) -> None:
                 state[nm] = "moved"
             return ty
         if kind == "old":
-            return check_expr(e[2], env, state, allowed_caps, True, ret_ty, allow_res, in_loop)
+            return check_expr(e[2], env, state, allowed_caps, True, ret_ty, allow_res, in_loop, expected, True)
         if kind == "unary":
             op, inner = e[2], e[3]
             if op == "&":
@@ -743,29 +762,42 @@ def check_program(prog: Dict[str, Any]) -> None:
                 if state[vn] != "owned":
                     raise MsError("move", f"cannot borrow moved variable `{vn}`", sp)
                 return "bytes"
-            return check_expr(inner, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop)
+            return check_expr(inner, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, expected, in_spec)
         if kind == "binop":
             _, _, op, l, r = e
-            lt = check_expr(l, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop)
-            rt = check_expr(r, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop)
-            if op in {"&&", "||", "==>", "==", "!=", "<", "<=", ">", ">="}:
+            is_cmp = op in {"==", "!=", "<", "<=", ">", ">="}
+            is_bool = op in {"&&", "||", "==>"}
+            lhint = "bool" if is_bool else (None if is_cmp else expected)
+            lt = check_expr(l, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, lhint, in_spec)
+            rt = check_expr(r, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, lt, in_spec)
+            if is_bool:
+                if lt != "bool" or rt != "bool":
+                    raise MsError("type", f"logical `{op}` requires `bool`, got `{lt}` and `{rt}`", sp)
                 return "bool"
-            if lt != rt and not (lt in INT_BOUNDS and rt in INT_BOUNDS):
-                pass
+            if is_cmp:
+                if lt != rt:
+                    raise MsError("type", f"comparison requires matching types, got `{lt}` and `{rt}`", sp)
+                return "bool"
+            if lt not in INT_BOUNDS or lt != rt:
+                raise MsError("type", f"arithmetic `{op}` requires matching integer types, got `{lt}` and `{rt}`", sp)
             return lt
         if kind == "cast":
-            check_expr(e[2], env, state, allowed_caps, ro, ret_ty, allow_res, in_loop)
+            check_expr(e[2], env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, None, in_spec)
             return e[3]
         if kind == "index":
-            bt = check_expr(e[2], env, state, allowed_caps, True, ret_ty, allow_res, in_loop)
-            check_expr(e[3], env, state, allowed_caps, True, ret_ty, allow_res, in_loop)
+            base_ro = in_spec or is_place_expr(e[2])
+            bt = check_expr(e[2], env, state, allowed_caps, base_ro, ret_ty, allow_res, in_loop, None, in_spec)
+            check_expr(e[3], env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, "u64", in_spec)
             if bt in {"bytes", "buf"}:
                 return "u8"
             if isinstance(bt, tuple) and bt[0] == "array":
                 return bt[1]
             raise MsError("type", f"cannot index `{bt}`", sp)
         if kind == "field":
-            bt = check_expr(e[2], env, state, allowed_caps, True, ret_ty, allow_res, in_loop)
+            base_place = is_place_expr(e[2])
+            bt = check_expr(e[2], env, state, allowed_caps, in_spec or base_place, ret_ty, allow_res, in_loop, None, in_spec)
+            if not in_spec and not base_place and is_strictly_linear(bt):
+                raise MsError("move", f"linear temporary `{bt}` dropped by direct field access; bind and unpack it first", sp)
             if bt not in rec_map:
                 raise MsError("type", f"field `{e[3]}` on non-record `{bt}`", sp)
             for fn, ft in rec_map[bt]["fields"]:
@@ -776,27 +808,32 @@ def check_program(prog: Dict[str, Any]) -> None:
             rn, fs = e[2], e[3]
             if rn not in rec_map:
                 raise MsError("type", f"unknown record `{rn}`", sp)
-            for _, fv in fs:
-                check_expr(fv, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop)
+            fmap = dict(rec_map[rn]["fields"])
+            for fn, fv in fs:
+                check_expr(fv, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, fmap.get(fn), in_spec)
             return rn
         if kind == "call":
             callee, args = e[2], e[3]
             if callee == "len":
+                arg_ro = in_spec or (bool(args) and is_place_expr(args[0]))
                 for a in args:
-                    check_expr(a, env, state, allowed_caps, True, ret_ty, allow_res, in_loop)
+                    check_expr(a, env, state, allowed_caps, arg_ro, ret_ty, allow_res, in_loop, None, in_spec)
                 return "u64"
-            for a in args:
-                check_expr(a, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop)
             if callee in BUILTIN_CAPS:
+                for a in args:
+                    check_expr(a, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, None, in_spec)
                 missing = BUILTIN_CAPS[callee] - allowed_caps
-                if not ro and missing:
+                if not in_spec and missing:
                     raise MsError("capability", f"calling `{callee}` requires `{sorted(missing)}` not in caller `uses`", sp)
                 return {"buf_new": "buf", "stdin_bytes": "buf", "stdin_read_byte": "i64", "clock_now": "u64"}.get(callee, "()")
             if callee not in fn_map:
                 raise MsError("type", f"undefined function `{callee}`", sp)
             tf = fn_map[callee]
+            for idx, a in enumerate(args):
+                pt = tf["params"][idx][2] if idx < len(tf["params"]) else None
+                check_expr(a, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, pt, in_spec)
             missing = tf["uses"] - allowed_caps
-            if not ro and missing:
+            if not in_spec and missing:
                 raise MsError("capability", f"calling `{callee}` requires `{sorted(missing)}` not in caller `uses`", sp)
             return tf["ret_ty"]
         if kind == "method":
@@ -807,9 +844,10 @@ def check_program(prog: Dict[str, Any]) -> None:
                 if not env[recv[2]][1]:
                     raise MsError("type", f"cannot mutate immutable `{recv[2]}`", sp)
                 for a in args:
-                    check_expr(a, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop)
+                    check_expr(a, env, state, allowed_caps, ro, ret_ty, allow_res, in_loop, "u8", in_spec)
                 return "()"
-            rt = check_expr(recv, env, state, allowed_caps, True, ret_ty, allow_res, in_loop)
+            recv_ro = in_spec or is_place_expr(recv)
+            rt = check_expr(recv, env, state, allowed_caps, recv_ro, ret_ty, allow_res, in_loop, None, in_spec)
             return "u64" if m == "len" else "bytes"
         return "()"
 
@@ -827,7 +865,9 @@ def check_program(prog: Dict[str, Any]) -> None:
             sk = s[0]
             if sk == "let":
                 _, nm, is_mut, ty, val, sp = s
-                vt = check_expr(val, env, state, allowed_caps, False, ret_ty, False, in_loop)
+                vt = check_expr(val, env, state, allowed_caps, False, ret_ty, False, in_loop, ty, False)
+                if ty is not None and vt != ty:
+                    raise MsError("type", f"let `{nm}` expected `{ty}`, got `{vt}`", sp)
                 final_ty = ty if ty is not None else vt
                 if nm in env and is_strictly_linear(env[nm][0]) and state[nm] == "owned":
                     raise MsError("move", f"shadowing unconsumed linear variable `{nm}`", sp)
@@ -853,7 +893,7 @@ def check_program(prog: Dict[str, Any]) -> None:
                     raise MsError("type", f"undefined variable `{vn}`", sp)
                 if not env[vn][1]:
                     raise MsError("type", f"cannot assign to immutable `{vn}`", sp)
-                check_expr(val, env, state, allowed_caps, False, ret_ty, False, in_loop)
+                check_expr(val, env, state, allowed_caps, False, ret_ty, False, in_loop, env[vn][0] if tgt[0] == "var" else None, False)
                 if tgt[0] == "var":
                     if is_strictly_linear(env[vn][0]) and state[vn] == "owned":
                         raise MsError("move", f"overwriting unconsumed linear `{vn}`", sp)
@@ -887,25 +927,27 @@ def check_program(prog: Dict[str, Any]) -> None:
                         state[k] = "partial"
             elif sk == "while":
                 _, cond, invs, dec, body, sp = s
-                check_expr(cond, env, state, allowed_caps, False, ret_ty, False, in_loop)
+                check_expr(cond, env, state, allowed_caps, False, ret_ty, False, in_loop, "bool", False)
                 for inv in invs:
-                    check_expr(inv, env, state, allowed_caps, True, ret_ty, False, True)
+                    check_expr(inv, env, state, allowed_caps, True, ret_ty, False, True, "bool", True)
                 if dec is not None:
-                    check_expr(dec, env, state, allowed_caps, True, ret_ty, False, True)
+                    check_expr(dec, env, state, allowed_caps, True, ret_ty, False, True, None, True)
                 check_block(body, dict(env), state, allowed_caps, ret_ty, True)
             elif sk == "return":
                 _, val, sp = s
                 if val is not None:
-                    check_expr(val, env, state, allowed_caps, False, ret_ty, False, in_loop)
+                    vt = check_expr(val, env, state, allowed_caps, False, ret_ty, False, in_loop, ret_ty, False)
+                    if vt != ret_ty:
+                        raise MsError("type", f"`return` expected `{ret_ty}`, got `{vt}`", sp)
                 for k in env:
                     if is_strictly_linear(env[k][0]) and state[k] == "owned":
                         raise MsError("move", f"linear `{k}` unconsumed before `return`", sp)
             elif sk == "assert":
-                check_expr(s[1], env, state, allowed_caps, True, ret_ty, False, in_loop)
+                check_expr(s[1], env, state, allowed_caps, True, ret_ty, False, in_loop, "bool", False)
             elif sk == "expr":
-                check_expr(s[1], env, state, allowed_caps, False, ret_ty, False, in_loop)
+                check_expr(s[1], env, state, allowed_caps, False, ret_ty, False, in_loop, None, False)
         if blk["tail"] is not None:
-            check_expr(blk["tail"], env, state, allowed_caps, False, ret_ty, False, in_loop)
+            check_expr(blk["tail"], env, state, allowed_caps, False, ret_ty, False, in_loop, ret_ty, False)
         for k in list(env.keys()):
             if k not in entry_keys and is_strictly_linear(env[k][0]) and state.get(k) == "owned":
                 raise MsError("move", f"linear `{k}` dropped unconsumed at scope end", blk["span"])
@@ -914,9 +956,9 @@ def check_program(prog: Dict[str, Any]) -> None:
         env = {pn: (pt, pm) for pn, pm, pt in f["params"]}
         st = {pn: "owned" for pn, _, _ in f["params"]}
         for req in f["requires"]:
-            check_expr(req, env, st, f["uses"], True, f["ret_ty"], False, False)
+            check_expr(req, env, st, f["uses"], True, f["ret_ty"], False, False, "bool", True)
         for ens in f["ensures"]:
-            check_expr(ens, env, st, f["uses"], True, f["ret_ty"], True, False)
+            check_expr(ens, env, st, f["uses"], True, f["ret_ty"], True, False, "bool", True)
         check_block(f["body"], env, st, f["uses"], f["ret_ty"], False)
         for k, (ty, _) in env.items():
             if is_strictly_linear(ty) and st.get(k) == "owned":
@@ -1371,9 +1413,13 @@ def verify_program(prog: Dict[str, Any]) -> List[Tuple[str, str, str]]:
             return st.clone() if e[2] == truth else None
         if k == "unary" and e[2] == "!":
             return refine(st, e[3], not truth)
-        if k == "var":
-            nx = st.clone()
-            return nx if nx.set_iv(e[2], Interval(1, 1) if truth else Interval(0, 0)) else None
+        if k in {"var", "field", "old"}:
+            ak = as_key(e)
+            if ak:
+                nx = st.clone()
+                iv = Interval(1, 1) if truth else Interval(0, 0)
+                return nx if (nx.set_iv(ak, iv) and nx.closure()) else None
+            return st.clone()
         if k == "binop":
             _, sp, op, l, r = e
             if op == "&&":
@@ -1652,16 +1698,57 @@ def verify_program(prog: Dict[str, Any]) -> List[Tuple[str, str, str]]:
                     if nxt:
                         st = nxt
 
-        for req in fn["requires"]:
-            nxt = refine(st, req, True)
-            if nxt is None:
-                raise MsError("proof", f"({fn_name}) contradictory `requires`", req[1])
-            st = nxt
-
         def goal(gname: str, ok: bool, detail: str, sp: Span):
             if not ok:
                 raise MsError("proof", f"({fn_name}::{gname}) {detail}", sp)
             goals.append((fn_name, gname, detail))
+
+        def verify_spec_expr(e, cur_st: AbsState, expected_ty=None):
+            k, sp = e[0], e[1]
+            if k == "unary":
+                verify_spec_expr(e[3], cur_st, expected_ty)
+                if e[2] == "-":
+                    ty = expected_ty or infer_expr_ty(e[3], cur_st.types)
+                    iv = eval_iv(cur_st, e, consts, ty)
+                    ok = iv is not None and iv.fits_in(ty)
+                    goal("arith_bounds", ok, f"- result `[{iv.lo}, {iv.hi}]` fits `{ty}`" if iv else f"- unbounded for `{ty}`", sp)
+            elif k == "binop":
+                op, l, r = e[2], e[3], e[4]
+                verify_spec_expr(l, cur_st)
+                if op in {"&&", "==>"}:
+                    rst = refine(cur_st, l, True) or cur_st
+                    verify_spec_expr(r, rst)
+                elif op == "||":
+                    rst = refine(cur_st, l, False) or cur_st
+                    verify_spec_expr(r, rst)
+                elif op in {"/", "%", "<<", ">>"}:
+                    verify_spec_expr(r, cur_st)
+                    lty = expected_ty or infer_expr_ty(l, cur_st.types)
+                    if op in {"/", "%"}:
+                        riv = eval_iv(cur_st, r, consts)
+                        ok = riv is not None and (riv.lo > 0 or riv.hi < 0)
+                        goal("nonzero_divisor", ok, f"divisor range `[{riv.lo if riv else '?'}, {riv.hi if riv else '?'}]` nonzero", sp)
+                    if op in {"<<", ">>"}:
+                        w = 8 if lty == "u8" else (16 if lty == "u16" else (32 if lty == "u32" else 64))
+                        riv = eval_iv(cur_st, r, consts)
+                        ok = riv is not None and riv.lo >= 0 and riv.hi < w
+                        goal("shift_width", ok, f"shift within 0..{w}", sp)
+                else:
+                    verify_spec_expr(r, cur_st)
+            elif k == "index":
+                check_expr_proof(e, cur_st)
+            elif k in {"cast", "field", "old"}:
+                verify_spec_expr(e[2], cur_st)
+            elif k == "call":
+                for a in e[3]:
+                    verify_spec_expr(a, cur_st)
+
+        for req in fn["requires"]:
+            verify_spec_expr(req, st)
+            nxt = refine(st, req, True)
+            if nxt is None:
+                raise MsError("proof", f"({fn_name}) contradictory `requires`", req[1])
+            st = nxt
 
         def check_expr_proof(e, cur_st: AbsState, expected_ty=None):
             k, sp = e[0], e[1]
@@ -1735,8 +1822,15 @@ def verify_program(prog: Dict[str, Any]) -> List[Tuple[str, str, str]]:
                     check_expr_proof(e[2], cur_st)
                     for a in e[4]:
                         check_expr_proof(a, cur_st)
+                elif k == "unary":
+                    check_expr_proof(e[3], cur_st, expected_ty)
+                    if e[2] == "-":
+                        lty = expected_ty or infer_expr_ty(e[3], cur_st.types)
+                        iv = eval_iv(cur_st, e, consts, lty)
+                        ok = iv is not None and iv.fits_in(lty)
+                        goal("arith_bounds", ok, f"negation result `[{iv.lo}, {iv.hi}]` fits `{lty}`" if iv else f"negation unbounded for `{lty}`", sp)
                 else:
-                    check_expr_proof(e[3] if k == "unary" else e[2], cur_st)
+                    check_expr_proof(e[2], cur_st)
             elif k in {"array"}:
                 for el in e[2]:
                     check_expr_proof(el, cur_st)
@@ -1763,9 +1857,14 @@ def verify_program(prog: Dict[str, Any]) -> List[Tuple[str, str, str]]:
                     cur_st.add_diff(f"len#{ak}", f"len#{nm}", 0)
             elif ty in recs:
                 if val_e[0] == "record_lit":
+                    prev_st = cur_st.clone()
                     for fnm, fval in val_e[3]:
-                        fiv = eval_iv(cur_st, fval, consts) or Interval.for_ty("u64")
-                        cur_st.assign(f"{nm}.{fnm}", eval_aff(cur_st, fval), fiv)
+                        fiv = eval_iv(prev_st, fval, consts) or Interval.for_ty("u64")
+                        cur_st.assign(f"{nm}.{fnm}", eval_aff(prev_st, fval), fiv)
+                        fk = as_key(fval)
+                        if fk:
+                            cur_st.add_diff(f"{nm}.{fnm}", fk, 0)
+                            cur_st.add_diff(fk, f"{nm}.{fnm}", 0)
                 elif val_e[0] == "call" and val_e[2] in fns:
                     tf = fns[val_e[2]]
                     for fld, fty in recs[ty]["fields"]:
@@ -1876,6 +1975,7 @@ def verify_program(prog: Dict[str, Any]) -> List[Tuple[str, str, str]]:
                     if fn["is_total"] and dec is None:
                         goal("total_loop_decreases", False, "`@total` loop missing `decreases`", sp)
                     for idx, inv in enumerate(invs):
+                        verify_spec_expr(inv, cur_st)
                         goal(f"loop_entry_{idx}", prove(cur_st, inv), f"loop invariant #{idx} holds on entry", inv[1])
                     if dec is not None:
                         div = eval_iv(cur_st, dec, consts)
@@ -1932,6 +2032,7 @@ def verify_program(prog: Dict[str, Any]) -> List[Tuple[str, str, str]]:
             if rv is not None:
                 bind_val(ps, "result", fn["ret_ty"], rv)
             for idx, ens in enumerate(fn["ensures"]):
+                verify_spec_expr(ens, ps)
                 goal(f"ensures_{idx}", prove(ps, ens), f"postcondition #{idx} verified", sp)
 
         end_st, did_ret, tail_e = verify_blk(fn["body"], st)
@@ -1989,7 +2090,12 @@ def run_vm(
             if op == "&":
                 return eval_e(inner, locals_d, old_d, caps)
             v = eval_e(inner, locals_d, old_d, caps)
-            return (not v) if op == "!" and isinstance(v, bool) else (-v if op == "-" else ~v)
+            if op == "-":
+                neg = -v
+                if not (INT_BOUNDS["i64"][0] <= neg <= INT_BOUNDS["i64"][1]):
+                    raise MsError("vm", f"integer overflow negating {v}", sp)
+                return neg
+            return (not v) if op == "!" and isinstance(v, bool) else ~v
         if k == "binop":
             op, l, r = e[2], e[3], e[4]
             if op == "&&":
@@ -2390,16 +2496,16 @@ def _c_fn_name(name: str) -> str:
 
 
 _C_PRELUDE = """#ifndef MS_BUF_CAP
-#define MS_BUF_CAP 8192u
+#define MS_BUF_CAP 65536u
 #endif
 typedef struct { const uint8_t* ptr; size_t len; } ms_bytes_t;
 typedef struct { uint8_t data[MS_BUF_CAP]; size_t len; } ms_buf_t;
 static inline ms_bytes_t ms_bytes_empty(void) { ms_bytes_t b; b.ptr = NULL; b.len = 0; return b; }
 static inline ms_bytes_t ms_bytes_from_ptr(const uint8_t* p, size_t n) { ms_bytes_t b; b.ptr = p; b.len = n; return b; }
 static inline ms_buf_t ms_buf_new(void) { ms_buf_t b; b.len = 0; return b; }
-static inline void ms_buf_push(ms_buf_t* b, uint8_t v) { if (b->len < MS_BUF_CAP) { b->data[b->len++] = v; } }
+static inline void ms_buf_push(ms_buf_t* b, uint8_t v) { if (b->len >= MS_BUF_CAP) { abort(); } b->data[b->len++] = v; }
 static inline ms_bytes_t ms_buf_as_bytes(const ms_buf_t* b) { ms_bytes_t r; r.ptr = b->data; r.len = b->len; return r; }
-static inline ms_buf_t ms_stdin_bytes(void) { return ms_buf_new(); }
+static inline ms_buf_t ms_stdin_bytes(void) { ms_buf_t b = ms_buf_new(); int ch; while (b.len < MS_BUF_CAP && (ch = getchar()) != EOF) { b.data[b.len++] = (uint8_t)ch; } return b; }
 static inline void ms_stdout_write(ms_bytes_t b) { if (b.ptr && b.len > 0) { (void)fwrite(b.ptr, 1, b.len, stdout); } }
 static inline void ms_stdout_write_byte(uint8_t b) { (void)putchar((int)b); }
 static inline void ms_audit_event(uint64_t code, uint64_t val) { (void)code; (void)val; }
@@ -2598,7 +2704,7 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
                 if test_mode:
                     out.append(f"{pad}MS_CHECK({cex(s[1], env)});")
                 else:
-                    out.append(f"{pad}if (!({cex(s[1], env)})) {{ return; }}")
+                    out.append(f"{pad}if (!({cex(s[1], env)})) {{ abort(); }}")
             elif sk == "return":
                 out.append(f"{pad}return {cex(s[1], env)};" if s[1] is not None else f"{pad}return;")
             elif sk == "expr":
@@ -2611,7 +2717,7 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
         return f"{_c_ty(f['ret_ty'])} {_c_fn_name(f['name'])}({ps})"
 
     guard = f"MS_GENERATED_{safe_mod.upper()}_H"
-    hdr = [f"/* Auto-generated by Mangi Shanti (`ms emit-c`) - Verified Zero-Panic C99 */", f"#ifndef {guard}", f"#define {guard}", "", "#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>", "#include <stdio.h>", "", _C_PRELUDE]
+    hdr = [f"/* Auto-generated by Mangi Shanti (`ms emit-c`) - Verified Zero-Panic C99 */", f"#ifndef {guard}", f"#define {guard}", "", "#include <stdbool.h>", "#include <stddef.h>", "#include <stdint.h>", "#include <stdio.h>", "#include <stdlib.h>", "", _C_PRELUDE]
     for et, ln in sorted(arr_specs):
         hdr.append(f"typedef struct {{ {et} data[{ln}]; }} ms_arr_{et}_{ln}_t;")
     if arr_specs:
@@ -2664,6 +2770,218 @@ def emit_c_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> 
     mk = f"CC ?= cc\nCFLAGS ?= -std=c99 -O2 -Wall -Wextra -Werror\n\ntest:\n\t$(CC) $(CFLAGS) {safe_mod}.c {safe_mod}_test.c -o {safe_mod}_test\n\t./{safe_mod}_test\n"
     (out_dir / "Makefile").write_text(mk, encoding="utf-8")
     return 4
+
+
+def emit_fuzz_files(prog: Dict[str, Any], mod_name: str, out_dir: pathlib.Path) -> Tuple[int, int]:
+    """Emits libFuzzer + AFL++ + UBSan harness (`<mod>_fuzz.c`, `Makefile.fuzz`, `corpus/*.bin`)."""
+    emit_c_files(prog, mod_name, out_dir)
+    safe_mod = _c_san(mod_name)
+    for drop_name in (f"{safe_mod}_test.c", "Makefile"):
+        dp = out_dir / drop_name
+        if dp.exists():
+            dp.unlink()
+
+    recs = {r["name"]: r for r in prog["records"]}
+    fns = {f["name"]: f for f in prog["fns"]}
+
+    def is_fuzzable_ty(ty: Any) -> bool:
+        return ty in {"u8", "u16", "u32", "u64", "i64", "bool", "bytes"}
+
+    def collect_conj(e, out):
+        if e[0] == "binop" and e[2] == "&&":
+            collect_conj(e[3], out)
+            collect_conj(e[4], out)
+        else:
+            out.append(e)
+
+    def extract_bounds(reqs, pname):
+        lo, hi = 0, (1 << 127) - 1
+        conj = []
+        for r in reqs:
+            collect_conj(r, conj)
+        for c in conj:
+            if c[0] != "binop":
+                continue
+            op, l, r = c[2], c[3], c[4]
+            if l[0] == "var" and l[2] == pname and r[0] == "int":
+                v = r[2]
+                if op == ">=": lo = max(lo, v)
+                elif op == ">": lo = max(lo, v + 1)
+                elif op == "<=": hi = min(hi, v)
+                elif op == "<": hi = min(hi, v - 1)
+                elif op == "==": lo, hi = max(lo, v), min(hi, v)
+            elif l[0] == "int" and r[0] == "var" and r[2] == pname:
+                v = l[2]
+                if op == "<=": lo = max(lo, v)
+                elif op == "<": lo = max(lo, v + 1)
+                elif op == ">=": hi = min(hi, v)
+                elif op == ">": hi = min(hi, v - 1)
+                elif op == "==": lo, hi = max(lo, v), min(hi, v)
+        return lo, hi
+
+    def extract_align(reqs, pname):
+        conj = []
+        for r in reqs:
+            collect_conj(r, conj)
+        for c in conj:
+            if c[0] == "binop" and c[2] == "==" and c[4][0] == "int" and c[4][2] == 0:
+                m = c[3]
+                if m[0] == "binop" and m[2] == "%" and m[4][0] == "int" and 1 < m[4][2] <= 64:
+                    lc = m[3]
+                    if lc[0] == "call" and lc[2] == "len" and len(lc[3]) == 1 and lc[3][0][0] == "var" and lc[3][0][2] == pname:
+                        return int(m[4][2])
+        return 1
+
+    def infer_fc(e, env):
+        k = e[0]
+        if k == "var": return env.get(e[2], "u64")
+        if k == "bool": return "bool"
+        if k == "bytes" or (k == "unary" and e[2] == "&"): return "bytes"
+        if k == "call":
+            if e[2] == "len": return "u64"
+            if e[2] in fns: return fns[e[2]]["ret_ty"]
+        if k == "cast": return e[3]
+        return "u64"
+
+    def fcex(e, env):
+        k = e[0]
+        if k == "int": return f"((int64_t)({e[2]}LL))" if e[2] < 0 else f"((uint64_t){e[2]}ULL)"
+        if k == "bool": return "true" if e[2] else "false"
+        if k == "var": return _c_ident(e[2])
+        if k == "unary": return f"(!({fcex(e[3], env)}))" if e[2] == "!" else f"(-((int64_t)({fcex(e[3], env)})))"
+        if k == "cast": return f"(({_c_ty(e[3])})({fcex(e[2], env)}))"
+        if k == "field": return f"({fcex(e[2], env)}).{_c_ident(e[3])}"
+        if k == "call" and e[2] == "len" and len(e[3]) == 1:
+            return f"((uint64_t)(({fcex(e[3][0], env)})).len)"
+        if k == "binop":
+            op, l, r = e[2], fcex(e[3], env), fcex(e[4], env)
+            if op == "==>": return f"(!({l}) || ({r}))"
+            if op in {"==", "!=", "<", "<=", ">", ">="}:
+                lt, rt = infer_fc(e[3], env), infer_fc(e[4], env)
+                if lt == "i64" or rt == "i64": return f"(((int64_t)({l})) {op} ((int64_t)({r})))"
+                if lt == "bool" and rt == "bool": return f"(({l}) {op} ({r}))"
+                return f"(((uint64_t)({l})) {op} ((uint64_t)({r})))"
+            if op in {"<<", ">>", "&", "|", "^"}: return f"(((uint64_t)({l})) {op} ((uint64_t)({r})))"
+            return f"({l} {op} {r})"
+        return "0"
+
+    targets = [
+        f for f in prog["fns"]
+        if f["is_pub"] and f["name"] != "main" and not f["uses"] and f["params"] and all(is_fuzzable_ty(pt) for _, _, pt in f["params"])
+    ]
+    const_env = {c["name"]: c["ty"] for c in prog["consts"]}
+
+    fl = [
+        f'/* Auto-generated by Mangi Shanti (`ms emit-fuzz`) - libFuzzer + AFL++ + UBSan Harness */',
+        f'#include "{safe_mod}.h"',
+        '#include <stdint.h>',
+        '#include <stdio.h>',
+        '#include <stdlib.h>',
+        '',
+        'static inline uint64_t ms_fuzz_u64(const uint8_t **p, size_t *rem) {',
+        '    uint64_t v = 0;',
+        '    for (size_t i = 0; i < 8u && *rem > 0u; i++) {',
+        '        v = (v << 8u) | (uint64_t)((*p)[0]);',
+        '        (*p)++;',
+        '        (*rem)--;',
+        '    }',
+        '    return v;',
+        '}',
+        '',
+        'int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {',
+        '    if (!data && size > 0u) { return 0; }',
+    ]
+    for f in targets:
+        fenv = dict(const_env)
+        for pn, _, pt in f["params"]:
+            fenv[pn] = pt
+        fl.extend([f'    /* Target: `{f["name"]}` */', '    {', '        const uint8_t *cur = data;', '        size_t rem = size;'])
+        args_c = []
+        for pn, _, pt in f["params"]:
+            cn = _c_ident(pn)
+            args_c.append(cn)
+            if pt == "bytes":
+                al = extract_align(f["requires"], pn)
+                fl.append(f'        size_t {cn}_n = rem > 256u ? 256u : rem;')
+                if al > 1:
+                    fl.append(f'        {cn}_n -= ({cn}_n % {al}u);')
+                fl.append(f'        ms_bytes_t {cn} = ms_bytes_from_ptr((cur && {cn}_n > 0u) ? cur : (const uint8_t *)"", {cn}_n);')
+                fl.append(f'        if (rem >= {cn}_n) {{ cur += {cn}_n; rem -= {cn}_n; }}')
+            elif pt == "bool":
+                fl.append(f'        bool {cn} = (ms_fuzz_u64(&cur, &rem) & 1u) != 0u;')
+            elif pt == "i64":
+                fl.append(f'        int64_t {cn} = (int64_t)ms_fuzz_u64(&cur, &rem);')
+            else:
+                lo, hi = extract_bounds(f["requires"], pn)
+                cty = _c_ty(pt)
+                fl.append(f'        uint64_t _raw_{cn} = ms_fuzz_u64(&cur, &rem);')
+                if 0 <= lo <= hi < (1 << 127) - 1 and (hi - lo) < (1 << 64) - 1:
+                    fl.append(f'        {cty} {cn} = ({cty})({lo}ULL + (_raw_{cn} % {(hi - lo) + 1}ULL));')
+                else:
+                    fl.append(f'        {cty} {cn} = ({cty})_raw_{cn};')
+            fl.append(f'        (void){cn};')
+        conds = [f'({fcex(req, fenv)})' for req in f["requires"]]
+        call_s = f'(void){_c_fn_name(f["name"])}({", ".join(args_c)});'
+        if conds:
+            fl.append(f'        if ({" && ".join(conds)}) {{')
+            fl.append(f'            {call_s}')
+            fl.append('        }')
+        else:
+            fl.append(f'        {call_s}')
+        fl.append('    }')
+    fl.extend([
+        '    return 0;',
+        '}',
+        '',
+        '#ifdef MS_FUZZ_STANDALONE',
+        'int main(int argc, char **argv) {',
+        '    static const uint8_t edge_probe[] = { 0x00, 0x1b, 0x2f, 0x2e, 0x2e, 0x0d, 0x0a, 0x80, 0xff, 0xc0, 0xaf };',
+        '    (void)LLVMFuzzerTestOneInput((const uint8_t *)"", 0u);',
+        '    (void)LLVMFuzzerTestOneInput(edge_probe, sizeof(edge_probe));',
+        '    for (int i = 1; i < argc; i++) {',
+        '        FILE *fp = fopen(argv[i], "rb");',
+        '        if (!fp) { continue; }',
+        '        uint8_t buf[4096];',
+        '        size_t n = fread(buf, 1u, sizeof(buf), fp);',
+        '        fclose(fp);',
+        '        (void)LLVMFuzzerTestOneInput(buf, n);',
+        '    }',
+        f'    printf("FUZZ SMOKE OK: {safe_mod} (%u target(s))\\n", {len(targets)}u);',
+        '    return 0;',
+        '}',
+        '#endif',
+        '',
+    ])
+    (out_dir / f"{safe_mod}_fuzz.c").write_text("\n".join(fl), encoding="utf-8")
+
+    mk_f = (
+        f"CC ?= cc\nCFLAGS ?= -std=c99 -O2 -Wall -Wextra -Werror\n\n"
+        f"smoke:\n\t$(CC) $(CFLAGS) -fsanitize=undefined -DMS_FUZZ_STANDALONE {safe_mod}.c {safe_mod}_fuzz.c -o {safe_mod}_smoke\n\t./{safe_mod}_smoke corpus/*.bin\n\n"
+        f"libfuzzer:\n\tclang -std=c99 -O1 -g -Wall -Wextra -Werror -fsanitize=fuzzer,address,undefined {safe_mod}.c {safe_mod}_fuzz.c -o {safe_mod}_libfuzzer\n\t./{safe_mod}_libfuzzer corpus -max_total_time=10\n\n"
+        f"afl:\n\tafl-clang-fast -std=c99 -O2 -fsanitize=address,undefined -DMS_FUZZ_STANDALONE {safe_mod}.c {safe_mod}_fuzz.c -o {safe_mod}_afl\n\tafl-fuzz -i corpus -o findings -- ./{safe_mod}_afl @@\n"
+    )
+    (out_dir / "Makefile.fuzz").write_text(mk_f, encoding="utf-8")
+
+    seeds: List[bytes] = [b"", b"\x00\x1b/..\r\n\x80\xff", b"\xff" * 32]
+    def walk_seeds(e):
+        if isinstance(e, tuple):
+            if e[0] == "bytes" and e[2] and len(e[2]) <= 512 and e[2] not in seeds and len(seeds) < 16:
+                seeds.append(e[2])
+            for x in e:
+                walk_seeds(x)
+        elif isinstance(e, list):
+            for x in e:
+                walk_seeds(x)
+        elif isinstance(e, dict):
+            for v in e.values():
+                walk_seeds(v)
+    walk_seeds(prog["tests"])
+    walk_seeds(prog["fns"])
+    cdir = out_dir / "corpus"
+    cdir.mkdir(parents=True, exist_ok=True)
+    for idx, bs in enumerate(seeds):
+        (cdir / f"seed_{idx:02d}.bin").write_bytes(bs)
+    return 4, len(seeds)
 
 
 def _smt_sort(ty: Any) -> Optional[str]:
@@ -2884,6 +3202,8 @@ def classify_sarif_rule(stage: str, msg: str) -> str:
         return "MS-CWE-284"
     if stage == "move" or "linear" in m or "not consumed" in m or "unconsumed" in m or "moved" in m:
         return "MS-CWE-401"
+    if "negat" in m or "neg " in m:
+        return "MS-CWE-190"
     if "underflow" in m or ("[-" in m and ("arith_bounds" in m or "- result" in m)):
         return "MS-CWE-191"
     if "in_bounds" in m or "index into" in m or "out of bounds" in m or "out-of-bounds" in m:
@@ -2993,7 +3313,7 @@ def run_bench_cli(files: List[str]) -> int:
 
 def main(argv: List[str]) -> int:
     if len(argv) < 3:
-        print("Usage: ms <check|prove|test|run|emit-rattle|bench> <file.ms> [--json | --smt2 | --sarif] [--sarif-out PATH] [--stdin TEXT] [--out DIR] [--name CRATE]")
+        print("Usage: ms <check|prove|test|run|emit-rattle|emit-c|emit-fuzz|bench> <file.ms> [--json | --smt2 | --sarif] [--sarif-out PATH] [--stdin TEXT] [--out DIR] [--name CRATE]")
         return 2
     cmd = argv[1]
     if cmd == "bench":
@@ -3087,6 +3407,12 @@ def main(argv: List[str]) -> int:
             mname = argv[argv.index("--name") + 1] if "--name" in argv else fpath.stem
             cnt = emit_c_files(prog, mname, out_dir)
             print(f"EMIT-C OK: wrote {cnt} C99 files to {out_dir}")
+            return 0
+        if cmd == "emit-fuzz":
+            out_dir = pathlib.Path(argv[argv.index("--out") + 1]) if "--out" in argv else pathlib.Path("fuzz_out")
+            mname = argv[argv.index("--name") + 1] if "--name" in argv else fpath.stem
+            cnt, scnt = emit_fuzz_files(prog, mname, out_dir)
+            print(f"EMIT-FUZZ OK: wrote {cnt} files + {scnt} corpus seeds to {out_dir}")
             return 0
     except MsError as err:
         if as_sarif or sarif_out is not None:

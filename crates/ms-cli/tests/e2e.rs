@@ -46,6 +46,9 @@ fn verifies_and_runs_all_flagship_examples() {
         "examples/14_lora_dataset_guard.ms",
         "examples/15_gmail_mime_header.ms",
         "examples/16_maps_geo_bounds.ms",
+        "examples/17_agent_killswitch_gate.ms",
+        "examples/18_oauth_jwt_guard.ms",
+        "examples/19_ssrf_url_guard.ms",
     ] {
         run_example(rel);
     }
@@ -58,11 +61,15 @@ fn rejects_unsafe_cve_bug_classes_statically() {
         ("oob_read", "pub fn bad(s: bytes) -> u8 uses [] requires { len(s) >= 4 } { s[4] }"),
         ("bad_shift", "pub fn bad(x: u64, s: u64) -> u64 uses [] requires { s <= 64 } { x << s }"),
         ("div_by_zero", "pub fn bad(a: u64, d: u64) -> u64 uses [] { a / d }"),
+        ("spec_div_by_zero", "pub fn bad(d: u64) -> u64 uses [] requires { 1 / d == 1 } { 1 }"),
         ("mul_overflow", "pub fn bad(a: u64, b: u64) -> u64 uses [] { a * b }"),
+        ("neg_min_overflow", "@never_panics pub fn bad(x: i64) -> i64 uses [] { -x }"),
         ("missing_decreases", "@total pub fn bad(n: u64) -> u64 uses [] { let mut i: u64 = n; while i > 0 invariant { true } { i -= 1; } i }"),
         ("linear_leak", "linear record T { v: u64, invariant { v <= 5 } } pub fn bad() -> u64 uses [] { let t = T { v: 1 }; 0 }"),
+        ("nested_double_move", "linear record T { v: u64, invariant { v <= 5 } } record P { a: u64, invariant { a <= 5 } } pub fn mk(t: T) -> P uses [] { let T { v } = t; P { a: v } } pub fn bad() -> u64 uses [] { let t = T { v: 1 }; let x: u64 = mk(t).a; let y: u64 = mk(t).a; x + y }"),
         ("branch_mismatch", "linear record T { v: u64, invariant { v <= 5 } } pub fn drop_t(t: T) -> u64 uses [] { let T { v } = t; v } pub fn bad(f: bool) -> u64 uses [] { let t = T { v: 1 }; if f { return drop_t(t); } 0 }"),
         ("cap_smuggle", "pub fn bad() -> u64 uses [] { audit_event(1, 2); 0 }"),
+        ("nested_cap_smuggle", "pub fn bad() -> u64 uses [] { len(stdin_bytes()) }"),
         ("bogus_invariant", "@total pub fn bad(n: u64) -> u64 uses [] requires { n <= 100 } { let mut i: u64 = 0; while i < n invariant { i <= 3 } decreases { n - i } { i += 1; } i }"),
     ];
     for (name, src) in cases {
@@ -147,4 +154,17 @@ fn cli_emits_sarif_v21_and_runs_bench() {
     assert!(c_out.join("maps_geo_test.c").exists());
     assert!(c_out.join("Makefile").exists());
     let _ = std::fs::remove_dir_all(&c_out);
+
+    let fuzz_out = std::env::temp_dir().join(format!("ms_e2e_fuzz_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&fuzz_out);
+    let emitfuzz = Command::new(exe)
+        .args(["emit-fuzz", "examples/19_ssrf_url_guard.ms", "--out", fuzz_out.to_str().unwrap(), "--name", "ssrf_guard"])
+        .current_dir(&root)
+        .output()
+        .expect("run ms-cli emit-fuzz");
+    assert!(emitfuzz.status.success(), "emit-fuzz failed: {}", String::from_utf8_lossy(&emitfuzz.stderr));
+    assert!(fuzz_out.join("ssrf_guard_fuzz.c").exists());
+    assert!(fuzz_out.join("Makefile.fuzz").exists());
+    assert!(fuzz_out.join("corpus/seed_00.bin").exists());
+    let _ = std::fs::remove_dir_all(&fuzz_out);
 }

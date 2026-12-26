@@ -3,11 +3,11 @@
 Mangi Shanti (`ms`) — Google Security, Infrastructure & AI Safety Reproducibility Benchmark.
 
 Runs end-to-end verification across:
-  1. All 13 flagship `.ms` modules (static check, proof discharge, JSON attestation, SMT-LIB2 VCs, `@test`, Rattle/AnTT export)
+  1. All 19 flagship `.ms` modules (static check, proof discharge, JSON attestation, SMT-LIB2 VCs, `@test`, Rattle/AnTT, C99 & Fuzz harness export)
   2. Capability-audited sandbox execution (`03_agent_sandbox.ms`)
-  3. 10 negative CVE / soundness rejection checks verifying Mangi Shanti statically blocks each bug class
-  4. SARIF 2.1.0 security telemetry validation across clean flagships & all 10 blocked CVEs
-  5. Adversarial Fuzz & Boundary Suite (~1,100+ deterministic malformed/edge vectors executed inside MIR VM) + stage timing
+  3. 14 negative CVE / soundness rejection checks verifying Mangi Shanti statically blocks each bug class
+  4. SARIF 2.1.0 security telemetry validation across clean flagships & all 14 blocked CVEs
+  5. Adversarial Fuzz & Boundary Suite (~1,400+ deterministic malformed/edge vectors executed inside MIR VM) + stage timing
 """
 
 from __future__ import annotations
@@ -43,18 +43,25 @@ FLAGSHIPS = [
     ("14_lora_dataset_guard.ms", "Jugnu / LLM Dataset Sanitizer & Linear Batch Quota Guard"),
     ("15_gmail_mime_header.ms", "Gmail / Workspace RFC 5322 Header CRLF & Base64url Guard"),
     ("16_maps_geo_bounds.ms", "Google Maps / S2 Micro-Degree Geo-Fence & Slippy Tile Guard"),
+    ("17_agent_killswitch_gate.ms", "MeitY / AI Governance Proactive Kill-Switch & Human Approval Gate"),
+    ("18_oauth_jwt_guard.ms", "Google OAuth / Entra ID Open-Redirect & JWT alg=none Guard"),
+    ("19_ssrf_url_guard.ms", "GCP / Azure Metadata IMDS SSRF & Strict IPv4 Guard"),
 ]
 
 EXPECTED_SARIF_RULES = {
     "integer_underflow_cve": "MS-CWE-191",
     "integer_mul_overflow_cve": "MS-CWE-190",
+    "unary_neg_i64_min_overflow": "MS-CWE-190",
     "oob_slice_read_cve": "MS-CWE-125",
     "div_by_zero_trap": "MS-CWE-369",
+    "unsafe_spec_div_by_zero": "MS-CWE-369",
     "shift_overflow_ub": "MS-CWE-758",
     "infinite_loop_dos": "MS-CWE-835",
     "linear_handle_leak": "MS-CWE-401",
     "branch_move_asymmetry": "MS-CWE-401",
+    "nested_linear_double_move": "MS-CWE-401",
     "capability_escalation": "MS-CWE-284",
+    "nested_cap_smuggling": "MS-CWE-284",
     "false_balance_conservation": "MS-CWE-703",
 }
 
@@ -67,6 +74,10 @@ NEGATIVE_CVES = {
         "CWE-190 Segment Multiplication Overflow",
         """pub fn phdr_wrap(phnum: u64, entsz: u64) -> u64 uses [] { phnum * entsz }\n""",
     ),
+    "unary_neg_i64_min_overflow": (
+        "CWE-190 Unary i64::MIN Negation Overflow",
+        """@never_panics\npub fn bad_neg(x: i64) -> i64 uses [] { -x }\n""",
+    ),
     "oob_slice_read_cve": (
         "CWE-125 Out-of-Bounds Read",
         """pub fn bad_read(buf: bytes) -> u8 uses [] requires { len(buf) >= 4 } { buf[4] }\n""",
@@ -74,6 +85,10 @@ NEGATIVE_CVES = {
     "div_by_zero_trap": (
         "CWE-369 Divide / Modulo by Zero",
         """pub fn bad_mod(off: u64, align: u64) -> u64 uses [] { off % align }\n""",
+    ),
+    "unsafe_spec_div_by_zero": (
+        "CWE-369 Unsafe Spec Div-by-Zero",
+        """pub fn bad_spec(d: u64) -> u64 uses [] requires { 1 / d == 1 } { 1 }\n""",
     ),
     "shift_overflow_ub": (
         "CWE-758 Unbounded Bit-Shift",
@@ -91,9 +106,17 @@ NEGATIVE_CVES = {
         "CWE-415 Asymmetric Move Across Branch",
         """linear record Lease { n: u64, invariant { n <= 10 } }\npub fn drop_lease(l: Lease) -> u64 uses [] { let Lease { n } = l; n }\npub fn branch_bug(flag: bool) -> u64 uses [] {\n    let l = Lease { n: 2 };\n    if flag { return drop_lease(l); }\n    1\n}\n""",
     ),
+    "nested_linear_double_move": (
+        "CWE-415 Nested Sub-Expr Double Move",
+        """linear record Lease { n: u64, invariant { n <= 10 } }\nrecord Pair { a: u64, invariant { a <= 10 } }\npub fn to_pair(l: Lease) -> Pair uses [] { let Lease { n } = l; Pair { a: n } }\npub fn dup_call() -> u64 uses [] {\n    let l = Lease { n: 3 };\n    let x: u64 = to_pair(l).a;\n    let y: u64 = to_pair(l).a;\n    x + y\n}\n""",
+    ),
     "capability_escalation": (
         "CWE-284 Side-Effect / Capability Smuggling",
         """pub fn sneaky() -> u64 uses [] {\n    audit_event(1, 99);\n    0\n}\n""",
+    ),
+    "nested_cap_smuggling": (
+        "CWE-284 Nested Capability Smuggling",
+        """pub fn sneaky_len() -> u64 uses [] {\n    len(stdin_bytes())\n}\n""",
     ),
     "false_balance_conservation": (
         "Broken Financial / Quota Loop Invariant",
@@ -290,6 +313,39 @@ def run_adversarial_vm_suite() -> int:
         assert d == abs(lat1 - lat2) + abs(lon1 - lon2)
         cases += 1
 
+    p_ks = parse_and_verify("17_agent_killswitch_gate.ms")
+    for cap in (1, 5, 25):
+        l0, _, _, _ = ms_mod.run_vm(p_ks, "open_killswitch", args=[cap])
+        l_h, _, _, _ = ms_mod.run_vm(p_ks, "trigger_emergency_halt", args=[l0, 999])
+        tok, _, _, _ = ms_mod.run_vm(p_ks, "issue_human_approval", args=[42, 10])
+        l_blk, _, _, _ = ms_mod.run_vm(p_ks, "authorize_external_op", args=[l_h, tok, 1])
+        assert l_blk[1]["halted"] and l_blk[1]["approved_ops"] == 0 and l_blk[1]["blocked_ops"] == 1
+        cases += 1
+
+    p_oauth = parse_and_verify("18_oauth_jwt_guard.ms")
+    bad_redirs = [b"", b"//evil.com", b"/\\evil.com", b"/@evil", b"/a/../b", b"/x\r\ny", b"http://evil.com"]
+    for br in bad_redirs:
+        ok, _, _, _ = ms_mod.run_vm(p_oauth, "is_safe_oauth_rel_redirect", args=[br])
+        assert not ok, f"Unsafe OAuth redirect accepted: {br!r}"
+        cases += 1
+    for _ in range(40):
+        raw_j = bytes(rng.randrange(256) for _ in range(rng.randint(0, 64)))
+        jres, _, _, _ = ms_mod.run_vm(p_oauth, "parse_strict_jwt_structure", args=[raw_j])
+        if jres[1]["ok"]:
+            assert jres[1]["sig_len"] >= 16 and raw_j.count(b".") == 2
+        cases += 1
+
+    p_ssrf = parse_and_verify("19_ssrf_url_guard.ms")
+    blocked_ips = [b"169.254.169.254", b"127.0.0.1", b"0177.0.0.1", b"10.1.2.3", b"172.16.0.1", b"192.168.0.1", b"0.0.0.0", b"224.0.0.1"]
+    for bip in blocked_ips:
+        ok, _, _, _ = ms_mod.run_vm(p_ssrf, "is_safe_egress_ipv4", args=[bip])
+        assert not ok, f"SSRF IP wrongly allowed: {bip!r}"
+        cases += 1
+    for _ in range(40):
+        rand_ip = f"{rng.randint(0, 300)}.{rng.randint(0, 300)}.{rng.randint(0, 255)}.{rng.randint(0, 255)}".encode("ascii")
+        _ = ms_mod.run_vm(p_ssrf, "is_safe_egress_ipv4", args=[rand_ip[:15]])
+        cases += 1
+
     return cases
 
 
@@ -357,8 +413,15 @@ def main() -> int:
             assert (c_dir / f"{safe_c}_test.c").exists()
             assert (c_dir / "Makefile").exists()
 
+            fuzz_dir = tmp_path / f"{ex.stem}_fuzz"
+            ef = run_ms("emit-fuzz", rel, "--out", str(fuzz_dir), "--name", ex.stem)
+            assert ef.returncode == 0, f"emit-fuzz failed on {fname}: {ef.stderr}"
+            assert (fuzz_dir / f"{safe_c}_fuzz.c").exists()
+            assert (fuzz_dir / "Makefile.fuzz").exists()
+            assert (fuzz_dir / "corpus" / "seed_00.bin").exists()
+
             print(
-                f"  [VERIFIED] {fname:<24} | goals={goals:>2} | tests={tests_this} ({steps_this:>4} VM steps) | {title}"
+                f"  [VERIFIED] {fname:<28} | goals={goals:>2} | tests={tests_this} ({steps_this:>4} VM steps) | {title}"
             )
 
         print("\n[2/5] Capability-Audited Sandboxed Execution (`03_agent_sandbox.ms`)")
@@ -367,7 +430,7 @@ def main() -> int:
         for line in sr.stdout.splitlines():
             print(f"  {line}")
 
-        print("\n[3/5] Negative CVE & Soundness Gate + [4/5] SARIF 2.1.0 CWE Classification (10/10 CVEs)")
+        print(f"\n[3/5] Negative CVE & Soundness Gate + [4/5] SARIF 2.1.0 CWE Classification ({len(NEGATIVE_CVES)} CVEs)")
         for name, (cwe, src) in NEGATIVE_CVES.items():
             p = tmp_path / f"{name}.ms"
             p.write_text(src, encoding="utf-8")
@@ -404,7 +467,7 @@ def main() -> int:
     print(
         f" SUMMARY ({elapsed:.2f}s): {len(FLAGSHIPS)}/{len(FLAGSHIPS)} flagships verified ({total_goals} proof goals, "
         f"{total_smt_checks} SMT2 check-sat VCs, {total_tests} @tests, {total_steps} VM steps) | "
-        f"10/10 CVEs blocked ({cve_sarif_hits}/10 SARIF CWEs) | {adv_cases} fuzz vectors clean"
+        f"{len(NEGATIVE_CVES)}/{len(NEGATIVE_CVES)} CVEs blocked ({cve_sarif_hits}/{len(NEGATIVE_CVES)} SARIF CWEs) | {adv_cases} fuzz vectors clean"
     )
     print("------------------------------------------------------------------------")
     return 0

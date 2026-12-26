@@ -133,8 +133,9 @@ impl<'a> FnVerifier<'a> {
             }
         }
 
-        // Assume `requires` clauses
+        // Verify safety of `requires` clauses (div/mod/shift/index/unary-neg) before assuming
         for req in &self.current_fn.requires {
+            self.verify_spec_expr(req, &state);
             if let Some(next) = refine_cond(&state, req, true, self.const_vals) {
                 state = next;
             } else {
@@ -393,6 +394,7 @@ impl<'a> FnVerifier<'a> {
 
                 // 2. Entry invariant check
                 for (idx, inv) in invariants.iter().enumerate() {
+                    self.verify_spec_expr(inv, state);
                     let ok = prove_bool(state, inv, self.const_vals);
                     self.record_goal(
                         &format!("loop_invariant_entry_{idx}"),
@@ -618,9 +620,73 @@ impl<'a> FnVerifier<'a> {
         }
     }
 
+    fn verify_spec_expr(&mut self, expr: &MirExpr, state: &AbstractState) {
+        match &expr.kind {
+            MirExprKind::Unary { op, expr: inner } => {
+                self.verify_spec_expr(inner, state);
+                if *op == ms_syntax::ast::UnOp::Neg {
+                    let iv = eval_interval(state, expr, self.const_vals);
+                    let ok = iv.is_some_and(|i| i.fits_in(&expr.ty));
+                    let detail = match iv {
+                        Some(i) if ok => format!("Neg range `[{}, {}]` fits `{:?}`", i.lo, i.hi, expr.ty),
+                        Some(i) => format!("Neg result `[{}, {}]` may overflow `{:?}`", i.lo, i.hi, expr.ty),
+                        None => format!("Neg result could not be bounded inside `{:?}`", expr.ty),
+                    };
+                    self.record_goal("arith_bounds", ok, detail, expr.span);
+                }
+            }
+            MirExprKind::Binary { op, left, right } => {
+                self.verify_spec_expr(left, state);
+                match op {
+                    BinOp::And | BinOp::Implies => {
+                        let rhs_state = refine_cond(state, left, true, self.const_vals)
+                            .unwrap_or_else(|| state.clone());
+                        self.verify_spec_expr(right, &rhs_state);
+                    }
+                    BinOp::Or => {
+                        let rhs_state = refine_cond(state, left, false, self.const_vals)
+                            .unwrap_or_else(|| state.clone());
+                        self.verify_spec_expr(right, &rhs_state);
+                    }
+                    BinOp::Div | BinOp::Rem | BinOp::Shl | BinOp::Shr => {
+                        self.verify_spec_expr(right, state);
+                        self.check_binary_overflow(*op, expr, state);
+                    }
+                    _ => {
+                        self.verify_spec_expr(right, state);
+                    }
+                }
+            }
+            MirExprKind::Index { .. } => self.verify_expr(expr, state),
+            MirExprKind::Cast { expr: inner, .. }
+            | MirExprKind::Field { base: inner, .. }
+            | MirExprKind::Len(inner)
+            | MirExprKind::AsBytes(inner)
+            | MirExprKind::Old(inner) => self.verify_spec_expr(inner, state),
+            MirExprKind::Call { args, .. } => {
+                for a in args {
+                    self.verify_spec_expr(a, state);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn verify_expr(&mut self, expr: &MirExpr, state: &AbstractState) {
         match &expr.kind {
-            MirExprKind::Unary { expr: inner, .. } => self.verify_expr(inner, state),
+            MirExprKind::Unary { op, expr: inner } => {
+                self.verify_expr(inner, state);
+                if *op == ms_syntax::ast::UnOp::Neg {
+                    let iv = eval_interval(state, expr, self.const_vals);
+                    let ok = iv.is_some_and(|i| i.fits_in(&expr.ty));
+                    let detail = match iv {
+                        Some(i) if ok => format!("Neg range `[{}, {}]` fits `{:?}`", i.lo, i.hi, expr.ty),
+                        Some(i) => format!("Neg result `[{}, {}]` may overflow `{:?}`", i.lo, i.hi, expr.ty),
+                        None => format!("Neg result could not be bounded inside `{:?}`", expr.ty),
+                    };
+                    self.record_goal("arith_bounds", ok, detail, expr.span);
+                }
+            }
             MirExprKind::Binary { op, left, right } => {
                 self.verify_expr(left, state);
                 self.verify_expr(right, state);
@@ -965,6 +1031,7 @@ impl<'a> FnVerifier<'a> {
             self.bind_value(&mut post_state, "result", &ret_ty, rv);
         }
         for (idx, ens) in self.current_fn.ensures.iter().enumerate() {
+            self.verify_spec_expr(ens, &post_state);
             let ok = prove_bool(&post_state, ens, self.const_vals);
             self.record_goal(
                 &format!("ensures_{idx}"),
