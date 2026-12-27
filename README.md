@@ -77,3 +77,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 # On Linux, macOS, or Windows with MSVC / Windows SDK `.lib` installed:
 cargo test --workspace
 ```
+
+## VS Code
+
+[Install the VS Code extension](editors/vscode/README.md) for syntax highlighting,
+symbol completion and proof diagnostics on unsaved buffers.
