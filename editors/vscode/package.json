@@ -1,0 +1,26 @@
+{
+  "name": "mangi-shanti",
+  "displayName": "Mangi Shanti",
+  "description": "Syntax, completions and live proof diagnostics for Mangi Shanti source files.",
+  "publisher": "raghavkhandal72-coder",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/raghavkhandal72-coder/mangi-shanti",
+  "engines": {"vscode": "^1.85.0"},
+  "categories": ["Programming Languages", "Linters"],
+  "main": "./extension.js",
+  "capabilities": {"untrustedWorkspaces": {"supported": false}},
+  "scripts": {"test": "node --test test.js"},
+  "contributes": {
+    "languages": [{"id": "mangi-shanti", "aliases": ["Mangi Shanti"], "extensions": [".ms"], "configuration": "./language.json"}],
+    "grammars": [{"language": "mangi-shanti", "scopeName": "source.mangi-shanti", "path": "./grammar.json"}],
+    "commands": [{"command": "mangiShanti.verify", "title": "Mangi Shanti: Verify Current File", "enablement": "editorLangId == mangi-shanti"}],
+    "configuration": {
+      "title": "Mangi Shanti",
+      "properties": {
+        "mangiShanti.compiler": {"type": "string", "scope": "machine", "default": "ms-cli", "description": "Absolute path to the ms-cli executable, or a name on PATH."},
+        "mangiShanti.live": {"type": "boolean", "default": true, "description": "Verify the current buffer after typing pauses."}
+      }
+    }
+  }
+}
